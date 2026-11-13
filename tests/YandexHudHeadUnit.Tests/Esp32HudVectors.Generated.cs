@@ -14,6 +14,10 @@ internal static class Esp32HudVectors
     public const string Roundabout = "01016b000000000001010102050c5e0100000908a00f0000f00000000b0a000000b92f5d9a0100001e54";
     public const string RoundaboutExit = "01016c000000000001010102050c5e0100000c01020908a00f0000f00000000b0a000000b92f5d9a0100001abf";
     public const string PositionNan = "01028503000000000a248d28ed0dbee04b4010e9b7af03cf42400000c07f0000c07f0000604000b92f5d9a010000d759";
+    public const string LanesV2Compound = "01016e00000000000101010205022c0100000d07024100800100000b0a000000b92f5d9a0100004b21";
+    public const string LanesV2SpecialBus = "01016f0000000000010101020509960000000d0a030400800100010100010b0a010100b92f5d9a010000588c";
+    public const string LanesV2Kind5 = "01017000000000000101010d04010100050b0a000000b92f5d9a0100003aae";
+    public const string MaxSnapshot = "010171000000000001010102050cfa0000000c01020d19084100800100010100000100000100000100000100000100000440d09fd180d0bed181d0bfd0b5d0bad18220d0a8d0b5d181d182d0b8d0b4d0b5d181d18fd182d0b8d0bbd0b5d182d0b8d18f20d09ed0bad182d18fd0b1d180d18f0540d09fd0bbd0bed189d0b0d0b4d18c20d09ad180d0b0d181d0bdd0bed0bfd180d0b5d181d0bdd0b5d0bdd181d0bad0b0d18f20d097d0b0d181d182d0b0d0b2d0b006013c0908d43000006a0e0000bdab";
 
     public static readonly (string Id, string Hex)[] All =
     [
@@ -28,11 +32,18 @@ internal static class Esp32HudVectors
         ("roundabout", Roundabout),
         ("roundabout_exit", RoundaboutExit),
         ("position_nan", PositionNan),
+        ("lanes_v2_compound", LanesV2Compound),
+        ("lanes_v2_special_bus", LanesV2SpecialBus),
+        ("lanes_v2_kind5", LanesV2Kind5),
+        ("max_snapshot", MaxSnapshot),
     ];
     public const string BadCrc = "010164000000000001fe000b0a000000b92f5d9a0100009bf2";
     public const string UnknownVersion = "02016400000000000101000b0a000000b92f5d9a010000865d";
     public const string UnknownType = "01096400000000000101000b0a000000b92f5d9a01000038ac";
-    public const string UnknownTlv = "01016400000000000101000b0a000000b92f5d9a0100000d02beefc89c";
+    public const string UnknownTlv = "01016400000000000101000b0a000000b92f5d9a0100000e02beef1407";
     public const string WrongGroupLength = "01016e000000000001010106023c004636";
     public const string DuplicateGroup = "01016f000000000001010106013c0601507b1c";
+    public const string LanesV2BadLength = "01017100000000000101010d05010100800006013c9452";
+    public const string LanesV2Count9 = "01017200000000000101010d190901000001000001000001000001000001000001000001000006013cd742";
+    public const string LanesV2ReservedBits = "01017300000000000101010d040100200006013c65c2";
 }

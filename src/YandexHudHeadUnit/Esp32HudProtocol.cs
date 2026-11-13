@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
+using LaneGrammar = YandexNotificationBridge.LaneMatcher;
+using LaneV2 = YandexNotificationBridge.LaneCell;
 using SourceState = YandexNotificationBridge.BridgeState;
 
 namespace YandexHudHeadUnit;
@@ -12,6 +14,31 @@ internal static class Esp32HudProtocol
     internal const int CameraFreshMs = 10000;
     internal const int ManeuverHoldMs = 4000;
     internal const int MaxTextBytes = 64;
+
+    // A type=1 message MUST NOT exceed 197 bytes (protocol section 7.1 rule 14).
+    internal const int MaxSnapshotBytes = 197;
+
+    // Whole groups the encoder may drop for the budget, in the order rule 14 fixes.
+    private static readonly byte[] DroppableGroups =
+    [
+        Esp32HudProtocolConstants.GroupG10_META,
+        Esp32HudProtocolConstants.GroupG7_ROAD_EVENT,
+        Esp32HudProtocolConstants.GroupG6_CAMERA,
+        Esp32HudProtocolConstants.GroupG5_SPEED_LIMIT
+    ];
+
+    // G2 carries exactly one simple direction per cell (protocol section 7.1 rule 13).
+    private static readonly (ushort Mask, byte Direction)[] SimpleLaneDirections =
+    [
+        (Esp32HudProtocolConstants.LaneManeuverMaskStraight, Esp32HudProtocolConstants.LANE_DIRECTION_STRAIGHT),
+        (Esp32HudProtocolConstants.LaneManeuverMaskLeft90, Esp32HudProtocolConstants.LANE_DIRECTION_LEFT),
+        (Esp32HudProtocolConstants.LaneManeuverMaskRight90, Esp32HudProtocolConstants.LANE_DIRECTION_RIGHT),
+        (Esp32HudProtocolConstants.LaneManeuverMaskRight45, Esp32HudProtocolConstants.LANE_DIRECTION_SLIGHT_RIGHT),
+        (Esp32HudProtocolConstants.LaneManeuverMaskLeft180, Esp32HudProtocolConstants.LANE_DIRECTION_U_TURN_LEFT)
+    ];
+
+    // One bit per direction, bits 13..15 are reserved (protocol section 6.7).
+    private const ushort LaneMaskBits = 0x1FFF;
 
     internal static byte ModeOf(SourceState state) => state.Mode switch
     {
@@ -43,9 +70,34 @@ internal static class Esp32HudProtocol
         stamp > 0 && stamp <= now + 5000 && now - stamp <= maxAgeMs;
 
     internal static byte[] EncodeState(SourceState state, bool lanesEnabled, long now, uint sequence,
-        bool includeMeta = true)
+        bool includeMeta = true) =>
+        EncodeSnapshot(state, now, sequence,
+            lanesEnabled ? ParseLanes(state.Lanes, state.LanesObservedAtUnixMilliseconds, now) : null,
+            includeMeta);
+
+    // Lanes arrive pre-parsed so a caller can pass wire-ready cells (including a
+    // lane kind the Lanes grammar cannot express yet) without touching the string.
+    internal static byte[] EncodeSnapshot(SourceState state, long now, uint sequence,
+        IReadOnlyList<LaneV2>? lanesV2, bool includeMeta = true)
     {
-        var tlvs = new List<byte>(160);
+        var groups = CollectGroups(state, now, lanesV2, includeMeta);
+        var message = BuildMessage(Esp32HudProtocolConstants.TypeStateSnapshot, sequence, groups);
+        if (message.Length <= MaxSnapshotBytes) return message;
+
+        // Rule 14: drop whole groups greedily, stop at the first snapshot that fits.
+        foreach (byte group in DroppableGroups)
+        {
+            if (!DropGroup(groups, group)) continue;
+            message = BuildMessage(Esp32HudProtocolConstants.TypeStateSnapshot, sequence, groups);
+            if (message.Length <= MaxSnapshotBytes) return message;
+        }
+        return message;
+    }
+
+    private static List<(byte Group, byte[] Value)> CollectGroups(SourceState state, long now,
+        IReadOnlyList<LaneV2>? lanesV2, bool includeMeta)
+    {
+        var groups = new List<(byte Group, byte[] Value)>(11);
         byte mode = ModeOf(state);
         bool route = mode == Esp32HudProtocolConstants.MODE_ROUTE;
         bool free = mode == Esp32HudProtocolConstants.MODE_FREE;
@@ -53,7 +105,7 @@ internal static class Esp32HudProtocol
         bool fresh = IsFresh(state.ObservedAtUnixMilliseconds, now, ManeuverFreshMs);
         bool rerouting = state.Maneuver == "Rerouting";
 
-        AddTlv(tlvs, Esp32HudProtocolConstants.GroupG0_SESSION, [mode]);
+        AddGroup(groups, Esp32HudProtocolConstants.GroupG0_SESSION, [mode]);
 
         if (route && fresh)
         {
@@ -66,36 +118,31 @@ internal static class Esp32HudProtocol
                 var value = new byte[5];
                 value[0] = kind;
                 BinaryPrimitives.WriteUInt32LittleEndian(value.AsSpan(1), distance);
-                AddTlv(tlvs, Esp32HudProtocolConstants.GroupG1_MANEUVER, value);
+                AddGroup(groups, Esp32HudProtocolConstants.GroupG1_MANEUVER, value);
             }
 
             if (state.Maneuver == "Roundabout" && state.RoundaboutExit is >= 1 and <= 99)
-                AddTlv(tlvs, Esp32HudProtocolConstants.GroupG11_ROUNDABOUT_EXIT, [(byte)state.RoundaboutExit]);
+                AddGroup(groups, Esp32HudProtocolConstants.GroupG11_ROUNDABOUT_EXIT, [(byte)state.RoundaboutExit]);
 
-            if (lanesEnabled && !rerouting && ParseLanes(state.Lanes, state.LanesObservedAtUnixMilliseconds, now) is { } lanes)
-            {
-                var value = new byte[1 + lanes.Count];
-                value[0] = (byte)lanes.Count;
-                lanes.CopyTo(value, 1);
-                AddTlv(tlvs, Esp32HudProtocolConstants.GroupG2_LANES, value);
-            }
+            if (!rerouting && EncodeLanes(lanesV2) is { } lanes)
+                AddGroup(groups, lanes.Group, lanes.Value);
 
-            AddText(tlvs, Esp32HudProtocolConstants.GroupG3_NEXT_STREET, state.Road);
+            AddText(groups, Esp32HudProtocolConstants.GroupG3_NEXT_STREET, state.Road);
         }
 
         if (driving)
         {
-            AddText(tlvs, Esp32HudProtocolConstants.GroupG4_CURRENT_STREET, state.CurrentRoad);
+            AddText(groups, Esp32HudProtocolConstants.GroupG4_CURRENT_STREET, state.CurrentRoad);
 
             if (state.SpeedLimitKph is >= 5 and <= 200)
-                AddTlv(tlvs, Esp32HudProtocolConstants.GroupG5_SPEED_LIMIT, [(byte)state.SpeedLimitKph]);
+                AddGroup(groups, Esp32HudProtocolConstants.GroupG5_SPEED_LIMIT, [(byte)state.SpeedLimitKph]);
         }
 
         if (driving && !rerouting &&
             IsFresh(state.CameraObservedAtUnixMilliseconds, now, CameraFreshMs) &&
             state.CameraDistanceMeters is >= 1 and <= 5000)
         {
-            AddU16(tlvs, Esp32HudProtocolConstants.GroupG6_CAMERA, (ushort)state.CameraDistanceMeters);
+            AddU16(groups, Esp32HudProtocolConstants.GroupG6_CAMERA, (ushort)state.CameraDistanceMeters);
         }
 
         if (driving && RoadEventKind(state.RoadEvent) is { } eventKind)
@@ -103,7 +150,7 @@ internal static class Esp32HudProtocol
             var value = new byte[3];
             value[0] = eventKind;
             BinaryPrimitives.WriteUInt16LittleEndian(value.AsSpan(1), (ushort)Clamp(state.RoadEventDistanceMeters, 0, 5000));
-            AddTlv(tlvs, Esp32HudProtocolConstants.GroupG7_ROAD_EVENT, value);
+            AddGroup(groups, Esp32HudProtocolConstants.GroupG7_ROAD_EVENT, value);
         }
 
         if (route && fresh && Remaining(state.RemainingDistanceMeters, state.RemainingTimeSeconds) is { } remaining)
@@ -111,7 +158,7 @@ internal static class Esp32HudProtocol
             var value = new byte[8];
             BinaryPrimitives.WriteUInt32LittleEndian(value, remaining.Distance);
             BinaryPrimitives.WriteUInt32LittleEndian(value.AsSpan(4), remaining.Time);
-            AddTlv(tlvs, Esp32HudProtocolConstants.GroupG8_REMAINING, value);
+            AddGroup(groups, Esp32HudProtocolConstants.GroupG8_REMAINING, value);
         }
 
         if (includeMeta && state.ObservedAtUnixMilliseconds > 0)
@@ -122,10 +169,66 @@ internal static class Esp32HudProtocol
                 : Esp32HudProtocolConstants.G10_SOURCE_NOTIFICATION;
             value[1] = (byte)(state.ScreenReaderConnected ? 1 : 0);
             BinaryPrimitives.WriteInt64LittleEndian(value.AsSpan(2), state.ObservedAtUnixMilliseconds);
-            AddTlv(tlvs, Esp32HudProtocolConstants.GroupG10_META, value);
+            AddGroup(groups, Esp32HudProtocolConstants.GroupG10_META, value);
         }
 
-        return BuildMessage(Esp32HudProtocolConstants.TypeStateSnapshot, sequence, tlvs);
+        return groups;
+    }
+
+    // Rule 13: G2 only when every cell holds one simple direction and no lane kind;
+    // a compound cell, an unknown sign or a lane class goes out as G12. Never both.
+    private static (byte Group, byte[] Value)? EncodeLanes(IReadOnlyList<LaneV2>? lanes)
+    {
+        if (lanes is null || lanes.Count is < 1 or > LaneGrammar.MaxLanes) return null;
+        if (TryEncodeSimpleLanes(lanes, out var g2))
+            return (Esp32HudProtocolConstants.GroupG2_LANES, g2);
+        if (TryEncodeLanesV2(lanes, out var g12))
+            return (Esp32HudProtocolConstants.GroupG12_LANES_V2, g12);
+        return null;
+    }
+
+    private static bool TryEncodeSimpleLanes(IReadOnlyList<LaneV2> lanes, out byte[] value)
+    {
+        value = [];
+        var bytes = new byte[1 + lanes.Count];
+        bytes[0] = (byte)lanes.Count;
+        for (int i = 0; i < lanes.Count; i++)
+        {
+            LaneV2 lane = lanes[i];
+            byte direction = 0;
+            if (lane.Kind == 0)
+            {
+                foreach (var simple in SimpleLaneDirections)
+                {
+                    if (simple.Mask != lane.Mask) continue;
+                    direction = simple.Direction;
+                    break;
+                }
+            }
+            if (direction == 0) return false;   // unknown sign, compound cell or a lane kind
+            bytes[1 + i] = (byte)(direction | (lane.Recommended ? 0x80 : 0));
+        }
+        value = bytes;
+        return true;
+    }
+
+    private static bool TryEncodeLanesV2(IReadOnlyList<LaneV2> lanes, out byte[] value)
+    {
+        value = [];
+        var bytes = new byte[1 + 3 * lanes.Count];
+        bytes[0] = (byte)lanes.Count;
+        for (int i = 0; i < lanes.Count; i++)
+        {
+            LaneV2 lane = lanes[i];
+            // Reserved mask bits or a kind outside four bits would make the group
+            // absent on the receiver, so such cells are not encoded at all.
+            if ((lane.Mask & ~LaneMaskBits) != 0 || lane.Kind is < 0 or > 0x0F) return false;
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(1 + 3 * i), lane.Mask);
+            bytes[3 + 3 * i] = (byte)(lane.Kind |
+                (lane.Recommended ? (int)Esp32HudProtocolConstants.LaneV2FlagsRecommended : 0));
+        }
+        value = bytes;
+        return true;
     }
 
     internal static byte[] EncodePosition(HudLocation location, uint sequence)
@@ -137,16 +240,16 @@ internal static class Esp32HudProtocol
         WriteFloat(value.AsSpan(20), location.BearingDegrees);
         WriteFloat(value.AsSpan(24), location.AccuracyMeters);
         BinaryPrimitives.WriteInt64LittleEndian(value.AsSpan(28), location.TimestampUnixMilliseconds);
-        var tlvs = new List<byte>(40);
-        AddTlv(tlvs, Esp32HudProtocolConstants.GroupG9_POSITION, value);
-        return BuildMessage(Esp32HudProtocolConstants.TypePosition, sequence, tlvs);
+        var groups = new List<(byte Group, byte[] Value)>(1);
+        AddGroup(groups, Esp32HudProtocolConstants.GroupG9_POSITION, value);
+        return BuildMessage(Esp32HudProtocolConstants.TypePosition, sequence, groups);
     }
 
     internal static byte[] EncodeIdle(uint sequence)
     {
-        var tlvs = new List<byte>(4);
-        AddTlv(tlvs, Esp32HudProtocolConstants.GroupG0_SESSION, [Esp32HudProtocolConstants.MODE_IDLE]);
-        return BuildMessage(Esp32HudProtocolConstants.TypeStateSnapshot, sequence, tlvs);
+        var groups = new List<(byte Group, byte[] Value)>(1);
+        AddGroup(groups, Esp32HudProtocolConstants.GroupG0_SESSION, [Esp32HudProtocolConstants.MODE_IDLE]);
+        return BuildMessage(Esp32HudProtocolConstants.TypeStateSnapshot, sequence, groups);
     }
 
     internal static IReadOnlyList<byte[]> Fragment(byte[] message, int mtu)
@@ -183,37 +286,45 @@ internal static class Esp32HudProtocol
         return crc;
     }
 
-    private static byte[] BuildMessage(byte type, uint sequence, List<byte> tlvs)
+    private static byte[] BuildMessage(byte type, uint sequence, List<(byte Group, byte[] Value)> groups)
     {
-        var message = new byte[8 + tlvs.Count + 2];
+        int size = 8 + 2;
+        foreach (var group in groups) size += 2 + group.Value.Length;
+        var message = new byte[size];
         message[0] = Esp32HudProtocolConstants.Version;
         message[1] = type;
         BinaryPrimitives.WriteUInt32LittleEndian(message.AsSpan(2), sequence);
         // bytes 6..7 are reserved zero
-        tlvs.CopyTo(message, 8);
+        int offset = 8;
+        foreach (var group in groups)
+        {
+            message[offset] = group.Group;
+            message[offset + 1] = (byte)group.Value.Length;
+            group.Value.CopyTo(message, offset + 2);
+            offset += 2 + group.Value.Length;
+        }
         BinaryPrimitives.WriteUInt16LittleEndian(message.AsSpan(message.Length - 2),
             Crc16(message.AsSpan(0, message.Length - 2)));
         return message;
     }
 
-    private static void AddTlv(List<byte> tlvs, byte group, ReadOnlySpan<byte> value)
-    {
-        tlvs.Add(group);
-        tlvs.Add((byte)value.Length);
-        foreach (byte b in value) tlvs.Add(b);
-    }
+    private static bool DropGroup(List<(byte Group, byte[] Value)> groups, byte group) =>
+        groups.RemoveAll(entry => entry.Group == group) > 0;
 
-    private static void AddU16(List<byte> tlvs, byte group, ushort value)
+    private static void AddGroup(List<(byte Group, byte[] Value)> groups, byte group, ReadOnlySpan<byte> value) =>
+        groups.Add((group, value.ToArray()));
+
+    private static void AddU16(List<(byte Group, byte[] Value)> groups, byte group, ushort value)
     {
         Span<byte> bytes = stackalloc byte[2];
         BinaryPrimitives.WriteUInt16LittleEndian(bytes, value);
-        AddTlv(tlvs, group, bytes);
+        AddGroup(groups, group, bytes);
     }
 
-    private static void AddText(List<byte> tlvs, byte group, string? text)
+    private static void AddText(List<(byte Group, byte[] Value)> groups, byte group, string? text)
     {
         var bytes = Utf8(text);
-        if (bytes.Length > 0) AddTlv(tlvs, group, bytes);
+        if (bytes.Length > 0) AddGroup(groups, group, bytes);
     }
 
     private static byte[] Utf8(string? text)
@@ -233,29 +344,13 @@ internal static class Esp32HudProtocol
         return bytes[..length];
     }
 
-    private static List<byte>? ParseLanes(string? lanes, long stamp, long now)
+    // Lanes grammar (protocol section 5.12): comma-separated cells, each a set of
+    // directions or "?", an optional "!" and an optional ":kind". The 5 s window
+    // is shared with the maneuver, and an absent group means "no lanes".
+    private static IReadOnlyList<LaneV2>? ParseLanes(string? lanes, long stamp, long now)
     {
         if (!IsFresh(stamp, now, ManeuverFreshMs) || string.IsNullOrEmpty(lanes)) return null;
-        var items = lanes.Split(',');
-        if (items.Length is < 1 or > 8) return null;
-        var result = new List<byte>(items.Length);
-        foreach (var item in items)
-        {
-            bool recommended = item.EndsWith("!", StringComparison.Ordinal);
-            var name = recommended ? item[..^1] : item;
-            byte direction = name switch
-            {
-                "S" => Esp32HudProtocolConstants.LANE_DIRECTION_STRAIGHT,
-                "L" => Esp32HudProtocolConstants.LANE_DIRECTION_LEFT,
-                "R" => Esp32HudProtocolConstants.LANE_DIRECTION_RIGHT,
-                "SR" => Esp32HudProtocolConstants.LANE_DIRECTION_SLIGHT_RIGHT,
-                "U" => Esp32HudProtocolConstants.LANE_DIRECTION_U_TURN_LEFT,
-                _ => 0
-            };
-            if (direction == 0) return null;
-            result.Add((byte)(direction | (recommended ? 0x80 : 0)));
-        }
-        return result;
+        return LaneGrammar.TryParseList(lanes, out var cells) ? cells : null;
     }
 
     private static byte? RoadEventKind(string? roadEvent) => roadEvent switch

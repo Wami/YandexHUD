@@ -28,6 +28,12 @@ public sealed class MainActivity : Activity
     private string? _uiMessage;
     private string? _pendingDiagnostic;
     private static readonly Color Background = Color.Rgb(15, 25, 38);
+#if PHONE
+    private const int AutoStartWaitMs = 15000;
+    private const string ExitShortcutId = "yandexhud_exit";
+    private bool _autoStartArmed;
+    private long _autoStartDeadline;
+#endif
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -38,6 +44,9 @@ public sealed class MainActivity : Activity
         if (OperatingSystem.IsAndroidVersionAtLeast(30)) Window?.SetDecorFitsSystemWindows(false);
         BuildUi();
         _current = this;
+#if PHONE
+        RegisterExitShortcut();
+#endif
 #if DEBUG
         // Explicit local test launch only. Fixtures neither post notifications nor transmit to HUD.
         if (Intent?.GetBooleanExtra("reader_self_test", false) == true) CameraReaderSelfTest.Run(this);
@@ -87,12 +96,19 @@ public sealed class MainActivity : Activity
         _navigation = Text("", 23); _navigation.SetPadding(0, Dp(18), 0, Dp(18)); state.AddView(_navigation);
         _permissions = Text("", 15); state.AddView(_permissions);
         _selected = Text("", 13, Color.Rgb(155, 178, 196)); state.AddView(_selected);
+#if PHONE
+        PrimaryButton(actions, "Подключить", Color.Rgb(34, 139, 120), StartHud);
+        PrimaryButton(actions, "Выйти", Color.Rgb(150, 46, 46), StopAndClose);
+        Button(actions, "Добавить ярлык «Выход» на рабочий стол", AddExitShortcut);
+#endif
         Button(actions, "Открыть Яндекс Навигатор", OpenNavigator);
         Section(actions, "HUD");
         _scanButton = Button(actions, "Найти HUD", RequestScan);
         _startButton = Button(actions, "Подключить сохранённый HUD", StartHud);
         _stopButton = Button(actions, "Отключить HUD", StopHud);
+#if !PHONE
         Button(actions, "Стоп — закрыть приложение", StopAndClose);
+#endif
         _testButton = Button(actions, "Проверить стрелки HUD", CheckArrows);
         _esp32Switch = Toggle(actions, "ESP32 HUD (протокол v1)", Options.Esp32, value => Options.Esp32 = value);
         Section(actions, "Разрешения Навигатора");
@@ -170,6 +186,97 @@ public sealed class MainActivity : Activity
         toggle.CheckedChange += (_, e) => update(e.IsChecked); parent.AddView(toggle);
         return toggle;
     }
+#if PHONE
+    private Button PrimaryButton(LinearLayout parent, string label, Color background, Action action)
+    {
+        var button = new Button(this) { Text = label, TextSize = 19 };
+        button.SetAllCaps(false);
+        button.SetTextColor(Color.White);
+        button.SetTypeface(button.Typeface, Android.Graphics.TypefaceStyle.Bold);
+        button.BackgroundTintList = Android.Content.Res.ColorStateList.ValueOf(background);
+        parent.AddView(button, new LinearLayout.LayoutParams(-1, Dp(58)) { TopMargin = Dp(8) });
+        button.Click += (_, _) => { try { action(); } catch (Exception ex) { Message(ex.Message); } };
+        return button;
+    }
+
+    private void ArmAutoStartNavigator()
+    {
+        // The HUD connects a few seconds after the service starts. Wait for that
+        // instead of opening the Navigator on a blind timer.
+        _autoStartArmed = true;
+        _autoStartDeadline = SystemClock.ElapsedRealtime() + AutoStartWaitMs;
+    }
+
+    private void MaybeAutoStartNavigator()
+    {
+        if (!_autoStartArmed) return;
+        if (HudService.Connected)
+        {
+            _autoStartArmed = false;
+            OpenNavigator();
+        }
+        else if (SystemClock.ElapsedRealtime() >= _autoStartDeadline)
+        {
+            _autoStartArmed = false;
+        }
+    }
+
+    private ShortcutInfo? ExitShortcut()
+    {
+        try
+        {
+            // A launcher shortcut is started as an activity, so it must target the
+            // invisible control activity; a broadcast receiver intent resolves to
+            // no activity and the shortcut silently does nothing.
+            var intent = new Intent(this, typeof(HudControlActivity))
+                .SetAction(HudAutomation.Action(PackageName!, HudCommand.Exit));
+            return new ShortcutInfo.Builder(this, ExitShortcutId)
+                .SetShortLabel("Выход")
+                .SetLongLabel("Выход: остановить передачу и закрыть приложение")
+                .SetIcon(Android.Graphics.Drawables.Icon.CreateWithResource(this, Resource.Drawable.hud_icon))
+                .SetIntent(intent)
+                .Build();
+        }
+        catch (Exception ex)
+        {
+            Android.Util.Log.Warn("YandexHUD", "Shortcut build: " + ex.Message);
+            return null;
+        }
+    }
+
+    private void RegisterExitShortcut()
+    {
+        if (GetSystemService(ShortcutService) is not ShortcutManager manager) return;
+        try
+        {
+            if (ExitShortcut() is not { } shortcut) return;
+            manager.AddDynamicShortcuts(new List<ShortcutInfo> { shortcut });
+            // A pinned copy keeps its own intent, so refresh it as well; otherwise
+            // a shortcut pinned before the target change keeps doing nothing.
+            manager.UpdateShortcuts(new List<ShortcutInfo> { shortcut });
+        }
+        catch (Exception ex) { Android.Util.Log.Warn("YandexHUD", "Shortcut register: " + ex.Message); }
+    }
+
+    private void AddExitShortcut()
+    {
+        if (GetSystemService(ShortcutService) is not ShortcutManager manager)
+        {
+            Message("На этом устройстве ярлыки недоступны.");
+            return;
+        }
+        try
+        {
+            if (ExitShortcut() is not { } shortcut) { Message("Не удалось подготовить ярлык."); return; }
+            manager.AddDynamicShortcuts(new List<ShortcutInfo> { shortcut });
+            bool requested = manager.RequestPinShortcut(shortcut, null);
+            Toast.MakeText(this,
+                requested ? "Ярлык «Выход» добавлен на рабочий стол" : "Ярлык доступен долгим нажатием на иконку приложения",
+                ToastLength.Short)?.Show();
+        }
+        catch (Exception ex) { Message("Не удалось добавить ярлык: " + ex.Message); }
+    }
+#endif
     private void Message(string message)
     {
         _uiMessage = message;
@@ -379,7 +486,13 @@ public sealed class MainActivity : Activity
         bool returningFromNavigator = _navigatorReturnPending;
         _navigatorReturnPending = false;
         if (StartupPolicy.ShouldAutoStart(Options.AutoStartNavigator, returningFromNavigator, IsTestLaunch()))
+        {
+#if PHONE
+            ArmAutoStartNavigator();
+#else
             TryAutoStartNavigator();
+#endif
+        }
         Tick();
     }
     protected override void OnNewIntent(Intent? intent)
@@ -431,6 +544,9 @@ public sealed class MainActivity : Activity
         _startButton.Text = HudService.Running ? "Переподключить сохранённый HUD" : "Подключить сохранённый HUD";
         _stopButton.Enabled = HudService.Running;
         _testButton.Enabled = HudService.Connected;
+#if PHONE
+        MaybeAutoStartNavigator();
+#endif
         _handler.PostDelayed(Tick, 1000);
     }
     private static string Maneuver(string? value) => value switch
@@ -448,7 +564,7 @@ public sealed class MainActivity : Activity
         return item.EndsWith('!') ? "[" + arrow + "]" : arrow;
     }));
     private void Help() => new AlertDialog.Builder(this).SetTitle(BuildFlavor.Title)!
-        .SetMessage("1. Установите Яндекс Навигатор на " + BuildFlavor.DeviceName + ".\n\n2. Разрешите чтение навигации и доступ к уведомлениям для «" + BuildFlavor.Title + "». Если Android блокирует пункт: Настройки → Приложения → " + BuildFlavor.Title + " → ⋮ → Разрешить ограниченные настройки.\n\n3. Включите HUD, при необходимости отключите его от другого приложения, нажмите «Найти HUD» и выберите своё устройство.\n\n4. Откройте Навигатор: используйте обзор дороги или начните маршрут. Для фона разрешите уведомления самому Навигатору кнопкой «3». В Навигаторе: Настройки → Навигация → Фоновая навигация и Подсказки в фоновом режиме.\n\nКамера появляется, когда Навигатор показывает её предупреждение с расстоянием. Отдельного порога в метрах нет. Звук — из Навигатора. Ограничение на HUD остаётся текстом; улицы передаются латиницей.\n\nПолосы доступны только из свежих распознанных данных Навигатора. Сложные или недоступные полосы скрываются.\n\nРазрешите фоновую работу приложения в настройках питания Android. Автоподключение возобновляет ранее включённую передачу при открытии приложения, запуске Навигатора и загрузке Android. После сна соединение восстанавливается. Сохранённый HUD ищется автоматически; повторно выбирать его не нужно. Кнопка «Отключить HUD» останавливает передачу, но автоподключение остаётся включённым: при следующем открытии приложения или загрузке Android передача возобновится, а Навигатор сам её не перезапускает. Кнопка «Стоп» и действие «Стоп» в уведомлении дополнительно закрывают приложение. Для Tasker и других средств автоматизации доступны действия CONNECT, DISCONNECT, EXIT и OPEN — см. docs/AUTOMATION.ru.md.\n\nАвтозапуск Навигатора включается в «Настройках». Передача GPS-координат предназначена только для ESP32; для WiiYii она не используется.\n\nТребуется Android 8+ и доступный приложениям Bluetooth LE. Для чтения стрелки с экрана нужен Android 11+.")!
+        .SetMessage("1. Установите Яндекс Навигатор на " + BuildFlavor.DeviceName + ".\n\n2. Разрешите чтение навигации и доступ к уведомлениям для «" + BuildFlavor.Title + "». Если Android блокирует пункт: Настройки → Приложения → " + BuildFlavor.Title + " → ⋮ → Разрешить ограниченные настройки.\n\n3. Включите HUD, при необходимости отключите его от другого приложения, нажмите «Найти HUD» и выберите своё устройство.\n\n4. Откройте Навигатор: используйте обзор дороги или начните маршрут. Для фона разрешите уведомления самому Навигатору кнопкой «3». В Навигаторе: Настройки → Навигация → Фоновая навигация и Подсказки в фоновом режиме.\n\nКамера появляется, когда Навигатор показывает её предупреждение с расстоянием. Отдельного порога в метрах нет. Звук — из Навигатора. Ограничение на HUD остаётся текстом; улицы передаются латиницей.\n\nПолосы доступны только из свежих распознанных данных Навигатора. Сложные или недоступные полосы скрываются.\n\nРазрешите фоновую работу приложения в настройках питания Android. Автоподключение возобновляет ранее включённую передачу при открытии приложения, запуске Навигатора и загрузке Android. После сна соединение восстанавливается. Сохранённый HUD ищется автоматически; повторно выбирать его не нужно. Кнопка «Отключить HUD» останавливает передачу, но автоподключение остаётся включённым: при следующем открытии приложения или загрузке Android передача возобновится, а Навигатор сам её не перезапускает. Кнопка «Стоп» и действие «Стоп» в уведомлении дополнительно закрывают приложение. Для Tasker и других средств автоматизации доступны действия CONNECT, DISCONNECT, EXIT и OPEN — см. docs/AUTOMATION.ru.md.\n\nАвтозапуск Навигатора включается в «Настройках»; в телефонной сборке Навигатор откроется один раз после подключения HUD. Передача GPS-координат предназначена только для ESP32; для WiiYii она не используется.\n\nТребуется Android 8+ и доступный приложениям Bluetooth LE. Для чтения стрелки с экрана нужен Android 11+.")!
         .SetPositiveButton("Понятно", (_, _) => { })!.Show();
 
     private string DiagnosticText()

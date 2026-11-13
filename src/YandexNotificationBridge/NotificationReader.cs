@@ -81,17 +81,19 @@ internal static class NotificationReader
 
     private static string? ReadLanes(View root, Context maps)
     {
-        var items = new List<string>();
+        var cells = new List<LaneCell>();
         bool gap = false;
         for (int i = 1; i <= 8; i++)
         {
             var view = Find<ImageView>(root, maps, "lane" + i);
             if (view is null) { gap = true; continue; }
             if (gap) return null;
-            if (view.Drawable is not { } drawable || LaneRecognizer.Recognize(maps, drawable) is not { } lane) return null;
-            items.Add(lane);
+            if (view.Drawable is not { } drawable || LaneRecognizer.RecognizeCell(maps, drawable) is not { } cell) return null;
+            cells.Add(cell);
         }
-        return items.Count > 0 && items.Any(l => l.EndsWith("!", StringComparison.Ordinal)) ? string.Join(",", items) : null;
+        // The row is only useful with a recommended lane. The marker sits before
+        // the ":kind" suffix, so a typed or compound cell must not hide it.
+        return cells.Count > 0 && LaneMatcher.HasRecommendation(cells) ? LaneMatcher.Serialize(cells) : null;
     }
 
     private static T? Find<T>(View root, Context context, string name) where T : View

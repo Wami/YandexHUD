@@ -28,6 +28,7 @@ internal static class Esp32HudProtocolConstants
     public const byte GroupG9_POSITION = 0x0A;
     public const byte GroupG10_META = 0x0B;
     public const byte GroupG11_ROUNDABOUT_EXIT = 0x0C;
+    public const byte GroupG12_LANES_V2 = 0x0D;
 
     // mode
     public const byte MODE_IDLE = 0;
@@ -64,8 +65,31 @@ internal static class Esp32HudProtocolConstants
     public const byte LANE_DIRECTION_SLIGHT_RIGHT = 4;
     public const byte LANE_DIRECTION_U_TURN_LEFT = 5;
 
+    // lane_kind
+    public const byte LANE_KIND_REGULAR = 0;
+    public const byte LANE_KIND_BUS = 1;
+    public const byte LANE_KIND_TRAM = 2;
+    public const byte LANE_KIND_BIKE = 3;
+    public const byte LANE_KIND_TAXI = 4;
+
     // g10_source
     public const byte G10_SOURCE_NOTIFICATION = 0;
     public const byte G10_SOURCE_SCREEN = 1;
+
+    // single-bit masks
+    public const ushort LaneV2FlagsRecommended = 1 << 7;
+    public const ushort LaneManeuverMaskStraight = 1 << 0;
+    public const ushort LaneManeuverMaskLeft45 = 1 << 1;
+    public const ushort LaneManeuverMaskLeft90 = 1 << 2;
+    public const ushort LaneManeuverMaskLeft135 = 1 << 3;
+    public const ushort LaneManeuverMaskLeft180 = 1 << 4;
+    public const ushort LaneManeuverMaskRight45 = 1 << 5;
+    public const ushort LaneManeuverMaskRight90 = 1 << 6;
+    public const ushort LaneManeuverMaskRight135 = 1 << 7;
+    public const ushort LaneManeuverMaskRight180 = 1 << 8;
+    public const ushort LaneManeuverMaskLeftshift = 1 << 9;
+    public const ushort LaneManeuverMaskRightshift = 1 << 10;
+    public const ushort LaneManeuverMaskLeftfromright = 1 << 11;
+    public const ushort LaneManeuverMaskRightfromleft = 1 << 12;
 
 }

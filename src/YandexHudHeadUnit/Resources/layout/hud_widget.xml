@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:background="#0F1926"
+    android:padding="8dp">
+    <Button
+        android:id="@+id/hud_widget_start"
+        android:layout_width="0dp"
+        android:layout_height="52dp"
+        android:layout_weight="1"
+        android:text="Старт"
+        android:textSize="16sp"
+        android:textColor="#FFFFFF"
+        android:backgroundTint="#228B78" />
+    <Button
+        android:id="@+id/hud_widget_stop"
+        android:layout_width="0dp"
+        android:layout_height="52dp"
+        android:layout_weight="1"
+        android:layout_marginStart="8dp"
+        android:text="Стоп"
+        android:textSize="16sp"
+        android:textColor="#FFFFFF"
+        android:backgroundTint="#962E2E" />
+</LinearLayout>

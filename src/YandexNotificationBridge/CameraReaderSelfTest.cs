@@ -99,6 +99,61 @@ internal static class CameraReaderSelfTest
             if (LaneRecognizer.Recognize(maps, unsupported) is not null)
                 throw new InvalidOperationException("Bus lane must not be substituted with a direction");
             count++;
+            // RecognizeCell is the path the notification uses: one cell may carry
+            // a compound mask and a lane class pictogram.
+            foreach (var cell in new[]
+            {
+                ("straightahead", 0x0001), ("left45", 0x0002), ("left90", 0x0004),
+                ("left135", 0x0008), ("left180", 0x0010), ("right45", 0x0020),
+                ("right90", 0x0040), ("right135", 0x0080), ("right180", 0x0100),
+                ("leftshift", 0x0200), ("rightshift", 0x0400),
+                ("leftfromright", 0x0800), ("rightfromleft", 0x1000),
+            })
+            {
+                int res = Id("context_lane_" + cell.Item1 + "_large", "drawable");
+                if (res == 0) continue;                 // resource missing on this build
+                using var drawable = maps.GetDrawable(res)!;
+                drawable.Alpha = 255;
+                var parsed = LaneRecognizer.RecognizeCell(maps, drawable);
+                if (parsed is null || parsed.Value.Mask != cell.Item2)
+                    throw new InvalidOperationException($"Lane cell failed: {cell.Item1}: {parsed}");
+                count++;
+            }
+            using var unknownDirection = maps.GetDrawable(Id("context_lane_unknowndirection_large", "drawable"))!;
+            unknownDirection.Alpha = 255;
+            var unknownCell = LaneRecognizer.RecognizeCell(maps, unknownDirection);
+            if (unknownCell is not { Mask: 0 } || !LaneMatcher.HasRecommendation(new[] { "?" }))
+                throw new InvalidOperationException("Unknown direction cell failed: " + unknownCell);
+            count++;
+            foreach (var kind in new[] { ("bus_ru", 1), ("tram", 2), ("bike", 3), ("taxi", 4) })
+            {
+                int res = Id("context_lane_" + kind.Item1 + "_large", "drawable");
+                if (res == 0) continue;
+                using var drawable = maps.GetDrawable(res)!;
+                drawable.Alpha = 255;
+                var parsed = LaneRecognizer.RecognizeCell(maps, drawable);
+                if (parsed is null || parsed.Value.Kind != kind.Item2)
+                    throw new InvalidOperationException($"Lane class failed: {kind.Item1}: {parsed}");
+                count++;
+            }
+            // Compound lane: straight + right in one bitmap, the layout Navigator
+            // itself uses for "straight or turn right".
+            {
+                using var bitmap = Bitmap.CreateBitmap(132, 132, Bitmap.Config.Argb8888!)!;
+                using var canvas = new Canvas(bitmap);
+                using var left = maps.GetDrawable(Id("context_lane_straightahead_large", "drawable"))!;
+                left.SetBounds(0, 0, 132, 132);
+                left.Alpha = 255;
+                left.Draw(canvas);
+                using var right = maps.GetDrawable(Id("context_lane_right90_large", "drawable"))!;
+                right.SetBounds(0, 0, 132, 132);
+                right.Alpha = 102;                        // secondary direction, as in the notification
+                right.Draw(canvas);
+                var compound = LaneRecognizer.RecognizeCell(maps, bitmap);
+                if (compound is null || compound.Value.Mask != 0x0041)
+                    throw new InvalidOperationException("Compound lane cell failed: " + compound);
+                count++;
+            }
             // The notification uses one bitmap per lane, dimming secondary
             // directions to 40% opacity. These are fixtures, never live warnings.
             foreach (var lane in new[] { (1, "left90", true), (2, "straightahead", false), (3, "right90", false) })

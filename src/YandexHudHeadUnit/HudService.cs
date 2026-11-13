@@ -1,6 +1,7 @@
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using Android.Graphics;
 using Android.OS;
 using YandexNotificationBridge;
 using OperationCanceledException = System.OperationCanceledException;
@@ -32,6 +33,12 @@ public sealed class HudService : Service
     private long _arrowCheckStart;
     private long _lastLocationSent;
     private const string Channel = "hud_connection";
+    private const int NotificationId = 1;
+    private const int IndicatorDisconnected = 0;
+    private const int IndicatorNoData = 1;
+    private const int IndicatorData = 2;
+    private int _indicator;
+    private readonly Bitmap?[] _largeIcons = new Bitmap?[3];
     private CancellationTokenSource? _cancel;
     private Task? _worker;
     private readonly object _attemptGate = new();
@@ -117,9 +124,9 @@ public sealed class HudService : Service
         {
             var type = ForegroundService.TypeConnectedDevice;
             if (location) type |= ForegroundService.TypeLocation;
-            StartForeground(1, Notification(), type);
+            StartForeground(NotificationId, Notification(), type);
         }
-        else StartForeground(1, Notification());
+        else StartForeground(NotificationId, Notification());
     }
 
     private void RefreshForegroundType()
@@ -192,13 +199,79 @@ public sealed class HudService : Service
         using var open = new Intent(this, typeof(MainActivity));
         using var stop = new Intent(this, typeof(HudService)).SetAction(ExitAction);
         var flags = PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable;
+        int state = Volatile.Read(ref _indicator);
+        int color = state switch
+        {
+            IndicatorData => Color.Rgb(0x3D, 0xDC, 0x84),
+            IndicatorNoData => Color.Rgb(0xFF, 0xC1, 0x07),
+            _ => Color.Rgb(0xE5, 0x39, 0x35),
+        };
+        string text = state switch
+        {
+            IndicatorData => "Данные Навигатора передаются на HUD",
+            IndicatorNoData => "HUD подключён · данных Навигатора нет",
+            _ => "Нет связи с HUD · повторяю подключение",
+        };
+        int smallIcon = state switch
+        {
+            IndicatorData => Resource.Drawable.hud_notify_data,
+            IndicatorNoData => Resource.Drawable.hud_notify_wait,
+            _ => Resource.Drawable.hud_notify_off,
+        };
         return new Notification.Builder(this, Channel)
             .SetContentTitle(BuildFlavor.Title)!
-            .SetContentText("Передача навигации работает в фоне")!
-            .SetSmallIcon(Resource.Drawable.hud_icon)!
+            .SetContentText(text)!
+            .SetSmallIcon(smallIcon)!
+            .SetLargeIcon(LargeIcon(state))!
+            .SetColor(color)!
             .SetContentIntent(PendingIntent.GetActivity(this, 0, open, flags))!
             .AddAction(new Notification.Action.Builder(null, "Стоп", PendingIntent.GetService(this, 1, stop, flags)).Build())!
             .SetOngoing(true)!.Build();
+    }
+
+    // The large icon mirrors the transfer state: red = no HUD, yellow = HUD
+    // connected but no fresh Navigator data, green = data is flowing.
+    private Bitmap LargeIcon(int state)
+    {
+        var cached = _largeIcons[state];
+        if (cached is not null) return cached;
+        int resource = state switch
+        {
+            IndicatorData => Resource.Drawable.hud_status_green,
+            IndicatorNoData => Resource.Drawable.hud_status_yellow,
+            _ => Resource.Drawable.hud_status_red,
+        };
+        int size = Math.Max(1, (int)(64 * Resources!.DisplayMetrics!.Density));
+        var bitmap = Bitmap.CreateBitmap(size, size, Bitmap.Config.Argb8888!)!;
+        using (var canvas = new Canvas(bitmap))
+        {
+            var drawable = GetDrawable(resource);
+            if (drawable is not null)
+            {
+                drawable.SetBounds(0, 0, size, size);
+                drawable.Draw(canvas);
+            }
+        }
+        _largeIcons[state] = bitmap;
+        return bitmap;
+    }
+
+    private void RefreshIndicator()
+    {
+        int state = !Connected ? IndicatorDisconnected : HasNavigationData() ? IndicatorData : IndicatorNoData;
+        if (Interlocked.Exchange(ref _indicator, state) == state) return;
+        _main.Post(() =>
+        {
+            if (_destroyed) return;
+            try { ((NotificationManager)GetSystemService(NotificationService)!).Notify(NotificationId, Notification()); }
+            catch (Exception ex) { Android.Util.Log.Warn("YandexHUD", "Notification: " + ex.Message); }
+        });
+    }
+
+    private static bool HasNavigationData()
+    {
+        var state = BridgeHub.Current;
+        return state.Active || state.Mode == "free";
     }
 
     internal static void SetStatus(string status) => Volatile.Write(ref _status, status);
@@ -238,6 +311,7 @@ public sealed class HudService : Service
                         Interlocked.Exchange(ref _arrowCheckStart, 0);
                         connection?.Dispose(); connection = null;
                         Connected = false;
+                        RefreshIndicator();
                         TransportSupportsLocation = false; StopLocation();
                         if (BluetoothAccess.Problem(this, scan: false) is { } problem) throw new IOException(problem);
                         FoundHud? found = null;
@@ -294,6 +368,7 @@ public sealed class HudService : Service
                         }
                     }
                     LastWrite = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    RefreshIndicator();
                     // Do not count GATT discovery/scan as sleep on the next cycle.
                     previousCycle = SystemClock.ElapsedRealtime();
                     delay = Math.Max(50, 250 - (int)cycle.ElapsedMilliseconds);
@@ -302,6 +377,7 @@ public sealed class HudService : Service
                 catch (OperationCanceledException)
                 {
                     connection?.Dispose(); connection = null; Connected = false;
+                    RefreshIndicator();
                     TransportSupportsLocation = false; StopLocation();
                     SetStatus("Восстанавливаю соединение с сохранённым HUD…");
                 }
@@ -309,6 +385,7 @@ public sealed class HudService : Service
                 {
                     Interlocked.Exchange(ref _arrowCheckStart, 0);
                     connection?.Dispose(); connection = null; Connected = false;
+                    RefreshIndicator();
                     TransportSupportsLocation = false; StopLocation();
                     int seconds = ReconnectPolicy.RetrySeconds(++retry);
                     SetStatus(ex.Message + $"\nПовтор подключения через {seconds} с.");
@@ -373,6 +450,9 @@ public sealed class HudService : Service
     }
 }
 
+// The phone build must not wake up on its own: the user starts the transfer from
+// the app. The head unit build keeps restoring the saved HUD after a reboot.
+#if !PHONE
 [BroadcastReceiver(Name = BuildFlavor.ComponentNamespace + ".BootReceiver", Exported = true)]
 [IntentFilter([Intent.ActionBootCompleted, Intent.ActionMyPackageReplaced])]
 public sealed class BootReceiver : BroadcastReceiver
@@ -383,3 +463,4 @@ public sealed class BootReceiver : BroadcastReceiver
             ConnectionRecovery.TryStart(context, Activation.Boot);
     }
 }
+#endif

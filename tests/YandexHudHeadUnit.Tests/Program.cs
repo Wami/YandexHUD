@@ -239,6 +239,94 @@ Check(espChunks.SelectMany(c => c.Skip(3)).SequenceEqual(espRouteMessage), "ESP3
 Check(Esp32HudProtocol.Fragment(espRouteMessage, 247).Count == 1, "ESP32 MTU 247 uses one write");
 Check(Esp32HudProtocol.Crc16(Encoding.ASCII.GetBytes("123456789")) == 0x29B1, "ESP32 CRC check vector");
 
+// ---- ESP32 G12 lanes_v2 (format rule 13) and the 197-byte budget (rule 14) ----
+var espLanesCompound = State(true, "Right", 300, observed: espTs, lanes: "S+R!,S");
+Vector("ESP32 lanes v2 compound", Esp32HudProtocol.EncodeState(espLanesCompound, true, espTs, 110),
+    Esp32HudVectors.LanesV2Compound);
+
+var espLanesSpecialBus = State(true, "Straight", 150, source: "screen", screen: true,
+    observed: espTs, lanes: "L!,S:bus,S:bus");
+Vector("ESP32 lanes v2 special bus", Esp32HudProtocol.EncodeState(espLanesSpecialBus, true, espTs, 111),
+    Esp32HudVectors.LanesV2SpecialBus);
+
+var espLanesKind5 = State(true, observed: espTs);
+Vector("ESP32 lanes v2 kind 5", Esp32HudProtocol.EncodeSnapshot(espLanesKind5, espTs, 112,
+    [new LaneCell(0x0001, 5, false)]), Esp32HudVectors.LanesV2Kind5);
+
+var espEightLaneMessage = Esp32HudProtocol.EncodeState(
+    State(true, "Right", 300, observed: espTs, lanes: "S,L,R,S,L,R,S,U"), true, espTs, 120);
+var espEightG2 = Group(espEightLaneMessage, Esp32HudProtocolConstants.GroupG2_LANES);
+Check(espEightG2 is { Length: 9 } && espEightG2[0] == 8, "ESP32 lanes: G2 carries eight simple cells");
+Check(!HasGroup(espEightLaneMessage, Esp32HudProtocolConstants.GroupG12_LANES_V2),
+    "ESP32 lanes: simple cells never add G12");
+
+var espCompoundMessage = Esp32HudProtocol.EncodeState(
+    State(true, "Right", 300, observed: espTs, lanes: "S+R!,L"), true, espTs, 121);
+var espCompoundG12 = Group(espCompoundMessage, Esp32HudProtocolConstants.GroupG12_LANES_V2);
+Check(espCompoundG12 is { Length: 7 } && espCompoundG12[0] == 2, "ESP32 lanes: compound cell goes to G12");
+Check(espCompoundG12 is not null &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espCompoundG12.AsSpan(1)) == 0x0041 &&
+      espCompoundG12[3] == 0x80,
+    "ESP32 lanes: compound mask and recommendation");
+Check(espCompoundG12 is not null &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espCompoundG12.AsSpan(4)) == 0x0004 &&
+      espCompoundG12[6] == 0,
+    "ESP32 lanes: second G12 cell");
+Check(!HasGroup(espCompoundMessage, Esp32HudProtocolConstants.GroupG2_LANES), "ESP32 lanes: G12 excludes G2");
+
+var espUnknownMessage = Esp32HudProtocol.EncodeState(
+    State(true, "Right", 300, observed: espTs, lanes: "?,L"), true, espTs, 122);
+var espUnknownG12 = Group(espUnknownMessage, Esp32HudProtocolConstants.GroupG12_LANES_V2);
+Check(espUnknownG12 is { Length: 7 } && espUnknownG12[0] == 2 &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espUnknownG12.AsSpan(1)) == 0 &&
+      espUnknownG12[3] == 0 &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espUnknownG12.AsSpan(4)) == 0x0004,
+    "ESP32 lanes: unknown sign is mask 0 in G12");
+Check(!HasGroup(espUnknownMessage, Esp32HudProtocolConstants.GroupG2_LANES), "ESP32 lanes: unknown sign excludes G2");
+
+var espBit12Message = Esp32HudProtocol.EncodeState(
+    State(true, "Right", 300, observed: espTs, lanes: "RFL,S+SHL!"), true, espTs, 123);
+var espBit12G12 = Group(espBit12Message, Esp32HudProtocolConstants.GroupG12_LANES_V2);
+Check(espBit12G12 is { Length: 7 } && espBit12G12[0] == 2 &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espBit12G12.AsSpan(1)) == 0x1000 &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espBit12G12.AsSpan(4)) == 0x0201,
+    "ESP32 lanes: bit 12 and two-bit masks reach G12");
+
+var espStaleLaneMessage = Esp32HudProtocol.EncodeState(
+    State(true, "Right", 300, observed: espTs, lanes: "S+R") with
+    {
+        LanesObservedAtUnixMilliseconds = espTs - 6000
+    }, true, espTs, 124);
+Check(!HasGroup(espStaleLaneMessage, Esp32HudProtocolConstants.GroupG2_LANES) &&
+      !HasGroup(espStaleLaneMessage, Esp32HudProtocolConstants.GroupG12_LANES_V2),
+    "ESP32 lanes: cells older than 5 s are not sent");
+
+var espMaxState = State(true, "Roundabout", 250, "Проспект Шестидесятилетия Октября", 12500, 3690,
+    "route", "Площадь Краснопресненская Застава", 60, camera: 1000, cameraAt: espTs,
+    roadEvent: "ДТП", eventDistance: 800, observed: espTs, roundaboutExit: 2);
+LaneCell[] espMaxLanes =
+[
+    new(0x0041, 0, true), new(0x0001, Esp32HudProtocolConstants.LANE_KIND_BUS, false),
+    new(0x0001, 0, false), new(0x0001, 0, false), new(0x0001, 0, false), new(0x0001, 0, false),
+    new(0x0001, 0, false), new(0x0001, 0, false)
+];
+var espMaxMessage = Esp32HudProtocol.EncodeSnapshot(espMaxState, espTs, 113, espMaxLanes);
+Vector("ESP32 lanes v2 max snapshot", espMaxMessage, Esp32HudVectors.MaxSnapshot);
+Check(espMaxMessage.Length == 195, "ESP32 max snapshot is 195 bytes");
+Check(espMaxMessage.Length <= Esp32HudProtocol.MaxSnapshotBytes,
+    "ESP32 max snapshot stays within the 197-byte budget");
+Check(!HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG10_META) &&
+      !HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG7_ROAD_EVENT) &&
+      !HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG6_CAMERA),
+    "ESP32 budget drops G10, then G7, then G6");
+Check(HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG12_LANES_V2) &&
+      HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG11_ROUNDABOUT_EXIT) &&
+      HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG5_SPEED_LIMIT),
+    "ESP32 budget keeps G12, G11 and G5");
+var espMaxNoLanes = Esp32HudProtocol.EncodeState(espMaxState, false, espTs, 113);
+Check(espMaxNoLanes.Length == 189, "ESP32 max snapshot without lanes keeps G10, G7 and G6");
+Check(espMaxNoLanes.Length + 2 + 25 == 216, "ESP32 max snapshot input is 216 bytes before the budget");
+
 var espEncoder = new Esp32HudEncoder();
 _ = espEncoder.BuildState(espRoute, true, espTs);
 var espNoManeuver = espRoute with { Maneuver = "Camera", NextTurnDistanceMeters = 0 };

@@ -15,6 +15,7 @@
     <Compile Include="../../src/YandexHudHeadUnit/HudLocation.cs" Link="HudLocation.cs" />
     <Compile Include="../../src/YandexHudHeadUnit/StartupPolicy.cs" Link="StartupPolicy.cs" />
     <Compile Include="../../src/YandexNotificationBridge/BridgeState.cs" Link="SourceState.cs" />
+    <Compile Include="../../src/YandexNotificationBridge/LaneMatcher.cs" Link="LaneMatcher.cs" />
     <Compile Include="../../src/YandexNotificationBridge/NavigationSource.cs" Link="NavigationSource.cs" />
     <Compile Include="../../src/WiiYiiHudNavigator.Plugin.Yandex/BridgeState.cs" Link="BridgeState.cs" />
     <Compile Include="../../src/WiiYiiHudNavigator.Plugin.Yandex/HudText.cs" Link="HudText.cs" />

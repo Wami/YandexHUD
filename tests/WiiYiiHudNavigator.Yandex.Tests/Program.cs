@@ -1,5 +1,6 @@
 using WiiYiiHudNavigator.Common.Models;
 using WiiYiiHudNavigator.Plugin.Yandex;
+using LaneGrammar = YandexNotificationBridge.LaneMatcher;
 
 // Synthetic fixtures, NOT samples captured from a phone. Run without Android,
 // NuGet test frameworks or a HUD: dotnet run --project tests/WiiYiiHudNavigator.Yandex.Tests
@@ -227,6 +228,50 @@ foreach (var invalid in new[] { lanesState with { Active = false }, lanesState w
     lanesState with { LanesObservedAtUnixMilliseconds = now - 6000 },
     lanesState with { LanesObservedAtUnixMilliseconds = now + 2000 } })
     Equal((byte)0x0F, invalid.ToHudData()!.LaneGuidance!.ToByteArray()[0], "missing, invalid or stale lanes send explicit cancel");
+// Lanes grammar (spec "Допущения (полосы)", protocol 6.7/6.8): the notification
+// reader writes cells, the C1 mapper and the ESP32 encoder read them back.
+Equal(true, LaneGrammar.TryParseList("S+R!:tram", out var compoundCell), "compound lane cell parses");
+Equal((ushort)0x0041, compoundCell[0].Mask, "compound cell keeps both directions");
+Equal(2, compoundCell[0].Kind, "compound cell keeps the lane kind");
+Equal(true, compoundCell[0].Recommended, "compound cell keeps the recommendation");
+Equal("S+R!:tram", LaneGrammar.Serialize(compoundCell), "compound cell survives serialization");
+Equal(true, LaneGrammar.TryParseCell("S!:bus", out var typedCell), "typed lane cell parses");
+Equal((ushort)0x0001, typedCell.Mask, "typed cell keeps its direction");
+Equal(1, typedCell.Kind, "typed cell keeps the bus kind");
+Equal(true, LaneGrammar.HasRecommendation([typedCell]), "recommendation before the kind suffix is found");
+Equal(true, LaneGrammar.TryParseCell("S+R!:tram", out var recommendedCell), "recommended compound cell parses");
+Equal(true, LaneGrammar.HasRecommendation([recommendedCell]), "recommendation before the kind of a compound cell is found");
+var unmarkedCell = recommendedCell with { Recommended = false };
+Equal(false, LaneGrammar.HasRecommendation([unmarkedCell]), "unmarked cell has no recommendation");
+Equal(true, LaneGrammar.TryParseCell("?:tram", out var unknownCell), "unknown direction cell parses");
+Equal((ushort)0x0000, unknownCell.Mask, "unknown direction is mask 0");
+Equal(2, unknownCell.Kind, "unknown direction keeps the lane kind");
+Equal("?:tram", LaneGrammar.Serialize([unknownCell]), "unknown direction cell survives serialization");
+Equal(true, LaneGrammar.TryParseList("R,S!", out var orderedRow), "lane order parses");
+Equal((ushort)0x0040, orderedRow[0].Mask, "first lane left to right keeps its place");
+Equal((ushort)0x0001, orderedRow[1].Mask, "second lane keeps its place");
+Equal(true, LaneGrammar.TryParseList("L!,S,R", out var legacyRow), "legacy lane row parses");
+Equal("L!,S,R", LaneGrammar.Serialize(legacyRow), "legacy lane row is already canonical");
+Equal(true, LaneGrammar.HasRecommendation(legacyRow), "legacy lane row keeps its recommendation");
+foreach (var (token, mask) in new[] { ("SHL", (ushort)0x0200), ("SHR", (ushort)0x0400), ("UR", (ushort)0x0100),
+    ("RFL", (ushort)0x1000), ("L135", (ushort)0x0008), ("SL", (ushort)0x0002), ("LFR", (ushort)0x0800), ("R135", (ushort)0x0080) })
+{
+    Equal(true, LaneGrammar.TryParseCell(token, out var tokenCell), "direction token parses: " + token);
+    Equal(mask, tokenCell.Mask, "direction token mask: " + token);
+}
+Equal(true, LaneGrammar.TryParseCell("L135+S", out var longTokenCell), "longest match parses L135 instead of L");
+Equal((ushort)0x0009, longTokenCell.Mask, "longest match keeps both directions");
+Equal("S+L135", LaneGrammar.Serialize([longTokenCell]), "direction tokens are serialized in canonical order");
+Equal(true, LaneGrammar.TryParseList("?", out var unknownRow), "row with an unknown direction parses");
+Equal((ushort)0x0000, unknownRow[0].Mask, "row with an unknown direction is mask 0");
+foreach (string rejectedRow in new[] { "", ",", "S,", ",S", "S++R", "S R", "S+R+L", "SS", "?+S", "??", "S!x", "S:car", "S:bus:taxi", "s" })
+    Equal(false, LaneGrammar.TryParseList(rejectedRow, out _), "invalid lane row rejected: " + rejectedRow);
+Equal((byte)0x80, (lanesState with { Lanes = "S!" }).ToHudData()!.LaneGuidance!.ToByteArray()[0], "C1 keeps a simple recommended lane");
+Equal(LaneDirection.SlightRight, (lanesState with { Lanes = "SR,S!" }).ToHudData()!.LaneGuidance!.Lanes[0].Direction,
+    "C1 keeps right45 for SR");
+foreach (string c1Row in new[] { "S+R!", "S!:bus", "S+R!:tram", "?:tram", "?", "S" })
+    Equal((byte)0x0F, (lanesState with { Lanes = c1Row }).ToHudData()!.LaneGuidance!.ToByteArray()[0],
+        "C1 never guesses a compound, typed or unmarked lane row: " + c1Row);
 var laneSource = screen with { ObservedAtUnixMilliseconds = now, SourceTimestamp = now };
 var laneNotice = laneSource with { Source = "notification", Lanes = "L!,S,R", LanesObservedAtUnixMilliseconds = now };
 var laneSelector = new YandexNotificationBridge.SourceSelector();
