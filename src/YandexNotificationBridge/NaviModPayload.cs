@@ -284,7 +284,12 @@ internal static class NaviModPayload
             }
             else
             {
-                cellTokens.Add("?" + kindSuffix);
+                // A cell that carries only a lane kind (bus, tram, bike) has no
+                // direction of its own in the data, and the Navigator draws it as
+                // "straight ahead". Publishing it as an unknown direction made the
+                // whole set collapse to "?" and the HUD panel went blank, so the
+                // type-only cell keeps the straight arrow and its kind icon.
+                cellTokens.Add("S" + kindSuffix);
             }
             cellsOut.AddRange(cellTokens);
         }

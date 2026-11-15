@@ -469,8 +469,8 @@ Check(NaviModPayload.ParseSpeedLimit("60 км/ч") == 60 && NaviModPayload.Parse
     NaviModPayload.ParseSpeedLimit("") is null, "NaviMod: speed limit strings parse");
 Check(NaviModPayload.TranslateLanes(null, null) is null && NaviModPayload.TranslateLanes("null", null) is null,
     "NaviMod: absent lanes stay absent");
-Check(NaviModPayload.TranslateLanes("STRAIGHT_AHEAD;UNKNOWN_DIRECTION;LEFT_SHIFT;RIGHT_FROM_LEFT", null) == "S,?,SHL,RFL",
-    "NaviMod: every LaneDirection name maps, unknown becomes mask 0");
+Check(NaviModPayload.TranslateLanes("STRAIGHT_AHEAD;UNKNOWN_DIRECTION;LEFT_SHIFT;RIGHT_FROM_LEFT", null) == "S,S,SHL,RFL",
+    "NaviMod: every LaneDirection name maps, an unknown one keeps the straight arrow");
 foreach (var (id, token) in new[] {
     ("context_lane_straightahead_large", "S"), ("context_lane_left45_large", "SL"),
     ("context_lane_left90_large", "L"), ("context_lane_left135_large", "L135"),
