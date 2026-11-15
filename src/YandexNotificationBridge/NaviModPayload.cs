@@ -23,6 +23,8 @@ internal static class NaviModPayload
     // Grace period for "no lanes" from a single view: the other lane views are
     // empty in the current guidance mode and would otherwise blank the row.
     internal const int LanesClearDelayMs = 2500;
+    // How long a full lane row survives a one-cell fragment from another view.
+    internal const int LanesFragmentGraceMs = 5000;
     internal const int SpeedLimitTtlMs = 300000;
     // The mod is considered present while its broadcasts keep arriving; the
     // value is longer than the panel TTL because a paused guidance panel can be
@@ -404,9 +406,22 @@ internal static class NaviModState
         if (NaviModPayload.Parse(data, receivedAtUnixMilliseconds) is not { } state) return false;
         if (state.Lanes is not null)
         {
-            _lanes = state.Lanes;
-            _lanesAt = receivedAtUnixMilliseconds;
-            _lanesClearAt = 0;
+            // A view can report a partial set while the panel is being rebuilt:
+            // one plain cell, no highlighted arrow, while another view has just
+            // published the whole row. Replacing the row with that fragment made
+            // the HUD show a single straight arrow instead of the real set, so a
+            // one-cell set without a recommendation only wins when the stored row
+            // is already stale.
+            bool fragment = state.Lanes.IndexOf(',') < 0 &&
+                            state.Lanes.IndexOf('!') < 0 &&
+                            _lanes is not null && _lanes.IndexOf(',') >= 0 &&
+                            receivedAtUnixMilliseconds - _lanesAt <= NaviModPayload.LanesFragmentGraceMs;
+            if (!fragment)
+            {
+                _lanes = state.Lanes;
+                _lanesAt = receivedAtUnixMilliseconds;
+                _lanesClearAt = 0;
+            }
         }
         _panel = WithSpeedLimit(state with { Lanes = null }, receivedAtUnixMilliseconds);
         return true;
