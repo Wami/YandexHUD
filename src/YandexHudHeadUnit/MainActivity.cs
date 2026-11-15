@@ -537,7 +537,17 @@ public sealed class MainActivity : Activity
             (NavigatorCanNotify() ? "" : "\n○ Разрешите уведомления самому Навигатору для работы в фоне") +
             (Options.SendLocation ? "\n" + (!HasLocationPermission() ? "GPS: нет разрешения" :
                 HudService.TransportSupportsLocation ? HudService.LocationStatus : "GPS: ожидает ESP32 HUD") : "") +
-            (s.Mode != "idle" ? "\nИсточник: " + (s.Source == "screen" ? "экран Навигатора" : "уведомление Навигатора") : "");
+            (s.Mode != "idle"
+                ? "\nИсточник: " + (s.Source switch
+                {
+                    "screen" => "экран Навигатора",
+                    "navimod" => "мод Навигатора" + (NaviModState.ModVersion is { } v ? " (" + v + ")" : ""),
+                    _ => "уведомление Навигатора"
+                })
+                : "") +
+            (NaviModState.ModActive(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                ? "\n✓ Патченный Навигатор: полосы и скорость из приложения"
+                : "\n○ Обычный Навигатор: данные из уведомления (свёрните его для полос)");
         _selected.Text = string.IsNullOrEmpty(Options.Address) ? "\nHUD ещё не выбран" : "\nСохранённый HUD: " + Options.Address;
         _scanButton.Enabled = _scanCancel is null && !HudService.Running;
         _startButton.Enabled = _scanCancel is null;

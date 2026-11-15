@@ -7,6 +7,9 @@
 - Читаются уведомление и экран (accessibility); распознавание стрелки по пикселям — опция, Android 11+.
 - BLE-вывод: `IHudTransport` / `WiiYiiBleTransport` (WiiYii C1) и `Esp32HudTransport` (протокол v1, `IEsp32HudTransport`). Транспорт выбирается `Options.Esp32` (тумблер «ESP32 HUD»); `HudScanner` находит оба по Service UUID. Нормативный контракт — `../protocol/spec.md` (v1), схема — `../protocol/schema/protocol.json`, фикстуры — `../protocol/vectors/golden.json`. Кодировщик — `src/YandexHudHeadUnit/Esp32HudProtocol.cs`. `docs/ESP32-HUD-PROTOCOL.ru.md` и согласование — исторические.
 - Release APK не должен получать разрешение `INTERNET`: это заявлено в документации и является осознанным ограничением (поэтому канал HUD — только BLE).
+- Данные из активного Навигатора (фон и foreground) идут через мод-APK: `docs/NAVIMOD.ru.md`, инструменты `tools/NaviMod/`.
+- Что из ТЗ сделано, а что нет — `docs/NAVIMOD-STATUS.ru.md` (обновлять при изменении состояния).
+- Справка по внутренностям Яндекс Навигатора — клон `maxim-saplin/ynavi-zee` (декомпилированный 27.0.2 + патчи для магнитол). Полезное: `MINIMAP.md` (карта патчей и что уже проверено), `features/4.speedcam_bridge.md` (подписка на `Windshield` через `WindshieldListener`), `features/ISSUE_WITH_GUIDANCE_OFFSETS.md` (какие layout/контроллеры двигают guidance). Ключевой вывод оттуда: структурированные данные навигации берутся из SDK-объекта `Windshield` (`getManoeuvres()`, `getLaneSigns()`, `getRoadEvents()`, `getActiveSpeedCameras()`), который Навигатор сам получает в `smali_classes3/g730.b` и подписывает через `addListener`; наш мост цепляется там же (`HudBridge.attachWindshield`), а не угадывает манёвр по drawable id. База 27.0.2, номера классов/методов в 31.1.5 другие — искать по именам, не по индексам.
 
 ## Команды
 
@@ -29,19 +32,21 @@ dotnet run --project tests/YandexHudHeadUnit.Tests -c Release
 
 Скрипты сначала запускают обе группы проверок, затем собирают APK и пишут `SHA256SUMS.txt`. Нужны SDK из `global.json` (9.0.200, rollForward latestFeature), Android workload, Android SDK с платформой 35 и JDK 17 (`ANDROID_HOME`, `JAVA_HOME`). Workload 35.0.7 не принимает JDK 21 — при `XA0030` используйте JDK 17.
 
-Подготовленный тулчейн в `/tmp/opencode`: `dotnet` 9.0.320 + android workload 35.0.7, `android-sdk` (platform 35 / build-tools 35.0.0), `jdk17`, `pwsh`. Перед сборкой:
+Подготовленный тулчейн — `../toolchain` в корне рабочего пространства (переживает перезапуск среды; `/tmp/opencode` чистится): `dotnet` 9.0.321 + android workload, `android-sdk` (platform 35 / build-tools 35.0.0), `jdk17`, `bin/apktool.jar`, `navi/` (APK и декомпилят Навигатора). Перед сборкой:
 
 ```bash
-export DOTNET_ROOT=/tmp/opencode/dotnet
-export PATH=/tmp/opencode/dotnet:/tmp/opencode/jdk17/bin:$PATH
-export DOTNET_CLI_HOME=/tmp/opencode/dotnet-home
-export ANDROID_HOME=/tmp/opencode/android-sdk
-export ANDROID_SDK_ROOT=/tmp/opencode/android-sdk
-export JAVA_HOME=/tmp/opencode/jdk17
-export NUGET_PACKAGES=/tmp/opencode/dotnet-home/.nuget/packages
+T="$(cd .. && pwd)/toolchain"
+export DOTNET_ROOT="$T/dotnet"
+export PATH="$T/dotnet:$T/jdk17/bin:$PATH"
+export DOTNET_CLI_HOME="$T/dotnet-home"
+export ANDROID_HOME="$T/android-sdk"
+export ANDROID_SDK_ROOT="$T/android-sdk"
+export JAVA_HOME="$T/jdk17"
+export NUGET_PACKAGES="$T/dotnet-home/.nuget/packages"
 ./scripts/build-phone.sh
-/tmp/opencode/pwsh/pwsh -NoProfile -File scripts/build-headunit.ps1
 ```
+
+Подробности и восстановление тулчейна — `../toolchain/README.md`.
 
 ## Две сборки
 
@@ -75,6 +80,20 @@ adb shell run-as com.avashield.yandexhud.phone \
 - `am start -S` отключает службу доступности; после него её нужно включить заново.
 - `probe_image_only`, `reader_self_test` и фикстуры стрелок требуют установленного Яндекс Навигатора с подходящими ресурсами; это on-device код и в CI не покрыто.
 - Движение проверяется через `tools/MockRoute` и `scripts/mock-route.sh` (`install`, `start --speed 60`, `stop`, `navi`, `clean`). Нужны Python 3, `adb` и сеть для публичного OSRM; mock location выдаётся через `appops`. После теста вызывайте `clean`.
+- Проигрывание маршрута (проверено на SM-G973F):
+  1. `adb shell appops set com.avashield.mockroute android:mock_location allow`;
+  2. удалить **все** чужие тест-провайдеры: `adb shell cmd location providers remove-test-provider fused` (и `network`, и `gps`) — иначе они замирают на первой точке и Навигатор уезжает на реальную;
+  3. при симуляции **отключить Wi-Fi**: `adb shell svc wifi disable` (с офлайн-картами этого достаточно; без карт Навигатор в авиарежиме падает). Wi-Fi/сеть отдают реальную позицию и сбивают mock; после теста включить обратно: `adb shell svc wifi enable`;
+  4. `./scripts/mock-route.sh start --from LAT,LON --to LAT,LON --speed 50` — повторный `START` перезапускает маршрут с начала (`run-route-test.sh` по умолчанию 75 км/ч);
+  5. маршрут в Навигаторе — deep link с `lat_from`/`lon_from`, затем «Поехали»;
+  6. полосы приходят из мод-APK в любом состоянии Навигатора (`docs/NAVIMOD.ru.md`); без мода — только из уведомления, когда Навигатор свёрнут;
+  7. контроль: `provider [mock]` = 1 (gps), `last location` у `gps` и `fused` совпадают и меняются; в логе HUD `[nav]` смотреть `G0/G1/G5/G6/G8/G12`; в logcat приложения — `YandexHudMod` (payload мода) и `YhudBridge` (что отправил Навигатор).
+- Мод-APK Навигатора обновляется только с сохранением данных:
+  `adb shell pm uninstall -k ru.yandex.yandexnavi` (карты в
+  `/sdcard/Android/data/ru.yandex.yandexnavi/files/mapkit` остаются), затем
+  `adb push … /data/local/tmp/` и `adb shell pm install -r -d …`. Обычный
+  `adb uninstall` удаляет скачанные карты.
+  Навигатор подписан на fused от Google Play Services и mock игнорирует — его маршрут может отличаться от трека, полосы при этом всё равно приходят из уведомления.
 - `tools/MockRoute` — отдельный dev-APK, в обычные сборки не входит.
 
 ## Соглашения

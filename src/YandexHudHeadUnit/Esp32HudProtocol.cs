@@ -19,8 +19,10 @@ internal static class Esp32HudProtocol
     internal const int MaxSnapshotBytes = 197;
 
     // Whole groups the encoder may drop for the budget, in the order rule 14 fixes.
+    // G15 goes first: the second lane set is not drawn in this iteration.
     private static readonly byte[] DroppableGroups =
     [
+        Esp32HudProtocolConstants.GroupG15_LANES_NEXT,
         Esp32HudProtocolConstants.GroupG10_META,
         Esp32HudProtocolConstants.GroupG7_ROAD_EVENT,
         Esp32HudProtocolConstants.GroupG6_CAMERA,
@@ -77,10 +79,14 @@ internal static class Esp32HudProtocol
 
     // Lanes arrive pre-parsed so a caller can pass wire-ready cells (including a
     // lane kind the Lanes grammar cannot express yet) without touching the string.
+    // nextLanes is the lane set of the following intersection (G15) and etaMinutes
+    // the arrival time as minutes from local midnight (G16); both are optional
+    // additive groups.
     internal static byte[] EncodeSnapshot(SourceState state, long now, uint sequence,
-        IReadOnlyList<LaneV2>? lanesV2, bool includeMeta = true)
+        IReadOnlyList<LaneV2>? lanesV2, bool includeMeta = true,
+        IReadOnlyList<LaneV2>? nextLanes = null, int? etaMinutes = null)
     {
-        var groups = CollectGroups(state, now, lanesV2, includeMeta);
+        var groups = CollectGroups(state, now, lanesV2, includeMeta, nextLanes, etaMinutes);
         var message = BuildMessage(Esp32HudProtocolConstants.TypeStateSnapshot, sequence, groups);
         if (message.Length <= MaxSnapshotBytes) return message;
 
@@ -95,7 +101,8 @@ internal static class Esp32HudProtocol
     }
 
     private static List<(byte Group, byte[] Value)> CollectGroups(SourceState state, long now,
-        IReadOnlyList<LaneV2>? lanesV2, bool includeMeta)
+        IReadOnlyList<LaneV2>? lanesV2, bool includeMeta,
+        IReadOnlyList<LaneV2>? nextLanes = null, int? etaMinutes = null)
     {
         var groups = new List<(byte Group, byte[] Value)>(11);
         byte mode = ModeOf(state);
@@ -124,8 +131,35 @@ internal static class Esp32HudProtocol
             if (state.Maneuver == "Roundabout" && state.RoundaboutExit is >= 1 and <= 99)
                 AddGroup(groups, Esp32HudProtocolConstants.GroupG11_ROUNDABOUT_EXIT, [(byte)state.RoundaboutExit]);
 
+            // G14: the maneuver after the current one. Absent means "there is
+            // no next maneuver", and the receiver clears the arrow it drew.
+            if (KindOf(state.NextManeuver) is var nextKind and not 0 and not Esp32HudProtocolConstants.MANEUVER_KIND_REROUTING)
+            {
+                var nextValue = new byte[5];
+                nextValue[0] = nextKind;
+                BinaryPrimitives.WriteUInt32LittleEndian(nextValue.AsSpan(1),
+                    (uint)Clamp(state.NextManeuverDistanceMeters, 0, 2_000_000));
+                AddGroup(groups, Esp32HudProtocolConstants.GroupG14_NEXT_MANEUVER, nextValue);
+            }
             if (!rerouting && EncodeLanes(lanesV2) is { } lanes)
+            {
                 AddGroup(groups, lanes.Group, lanes.Value);
+            }
+
+            // G15: the next intersection's lanes, always in the G12 layout (spec
+            // 5.15) — a simple next set is not downgraded to G2, because G2 is the
+            // main panel. It never repeats the main set: a duplicate only costs
+            // budget, and the receiver would store what it already draws.
+            if (!rerouting && TryEncodeLanesV2(nextLanes, out var nextLaneBytes) &&
+                !SameLanes(lanesV2, nextLanes))
+            {
+                AddGroup(groups, Esp32HudProtocolConstants.GroupG15_LANES_NEXT, nextLaneBytes);
+            }
+
+            // G16: arrival time as minutes from local midnight; the HUD formats
+            // the clock. Out of range means "no ETA", never a wrapped value.
+            if (etaMinutes is >= 0 and <= 1439)
+                AddU16(groups, Esp32HudProtocolConstants.GroupG16_ETA_LOCAL, (ushort)etaMinutes.Value);
 
             AddText(groups, Esp32HudProtocolConstants.GroupG3_NEXT_STREET, state.Road);
         }
@@ -212,9 +246,27 @@ internal static class Esp32HudProtocol
         return true;
     }
 
-    private static bool TryEncodeLanesV2(IReadOnlyList<LaneV2> lanes, out byte[] value)
+    // Two lane sets are the same panel when every cell matches in mask, kind and
+    // recommendation; the sender uses this to keep G15 from repeating G12.
+    private static bool SameLanes(IReadOnlyList<LaneV2>? left, IReadOnlyList<LaneV2>? right)
+    {
+        if (left is null || right is null) return false;
+        if (left.Count != right.Count) return false;
+        for (int i = 0; i < left.Count; i++)
+        {
+            if (left[i].Mask != right[i].Mask) return false;
+            if (left[i].Kind != right[i].Kind) return false;
+            if (left[i].Recommended != right[i].Recommended) return false;
+        }
+        return true;
+    }
+
+    // The G15 layout is the G12 layout, so a next set always uses this form even
+    // when every cell is a single simple direction (spec 5.15).
+    private static bool TryEncodeLanesV2(IReadOnlyList<LaneV2>? lanes, out byte[] value)
     {
         value = [];
+        if (lanes is null || lanes.Count is < 1 or > LaneGrammar.MaxLanes) return false;
         var bytes = new byte[1 + 3 * lanes.Count];
         bytes[0] = (byte)lanes.Count;
         for (int i = 0; i < lanes.Count; i++)

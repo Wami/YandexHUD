@@ -51,7 +51,8 @@ var noRoute = HudProtocol.Map(source with { Active = false, Mode = "idle" }, tru
 Check(HudProtocol.Frames(noRoute).Select(Convert.ToHexString).SequenceEqual(clear.Select(Convert.ToHexString)), "Route end clears every field");
 Check(HudProtocol.Map(source with { CameraObservedAtUnixMilliseconds = now - 11000 }, true).CameraDistance == 0, "Expired camera");
 Check(HudProtocol.Map(source with { CameraDistanceMeters = -5 }, true).CameraDistance == 0, "Already passed camera");
-Check(HudProtocol.Map(source with { LanesObservedAtUnixMilliseconds = now - 6000 }, true).LaneGuidance!.Lanes[0].Direction == LaneDirection.Cancel, "Expired lane row");
+Check(HudProtocol.Map(source with { LanesObservedAtUnixMilliseconds = now - 31000 }, true).LaneGuidance!.Lanes[0].Direction == LaneDirection.Cancel, "Expired lane row");
+Check(HudProtocol.Map(source with { LanesObservedAtUnixMilliseconds = now - 6000 }, true).LaneGuidance!.Lanes[0].Direction != LaneDirection.Cancel, "Lane row held while the Navigator still shows it");
 Check(HudProtocol.Map(source, false).LaneGuidance!.Lanes[0].Direction == LaneDirection.Cancel, "Disabled lane row");
 var free = HudProtocol.Map(source with { Active = false, Mode = "free", CurrentRoad = "Ленина", SpeedLimitKph = 60 }, true);
 Check(free.CameraDistance == 1000 && free.NextTurnRoadName == "60 km/h | Lenina" && free.NextTurnDistance == 0, "Free drive without stale maneuver");
@@ -145,7 +146,10 @@ Check(!StartupPolicy.ShouldAutoStart(true, false, true), "autostart is suppresse
 long espTs = 1762500000000;
 string Hex(byte[] bytes) => Convert.ToHexString(bytes);
 void Vector(string label, byte[] actual, string expected) =>
-    Check(Hex(actual) == expected.ToUpperInvariant(), label);
+    Check(Hex(actual) == expected.ToUpperInvariant(),
+        Hex(actual) == expected.ToUpperInvariant()
+            ? label
+            : $"{label}: actual {Hex(actual)} expected {expected.ToUpperInvariant()}");
 byte[]? Group(byte[] message, byte group)
 {
     int i = 8;
@@ -253,6 +257,44 @@ var espLanesKind5 = State(true, observed: espTs);
 Vector("ESP32 lanes v2 kind 5", Esp32HudProtocol.EncodeSnapshot(espLanesKind5, espTs, 112,
     [new LaneCell(0x0001, 5, false)]), Esp32HudVectors.LanesV2Kind5);
 
+// ---- G15 lanes next and G16 ETA (additive groups 0x10 and 0x11) ----
+var espLanesNextState = State(true, "Right", 300, observed: espTs);
+LaneCell[] espMainLanes = [new(0x0041, 0, true), new(0x0001, 0, false)];
+LaneCell[] espNextLanes = [new(0x0004, 0, true), new(0x0001, 0, false)];
+var espLanesNext = Esp32HudProtocol.EncodeSnapshot(espLanesNextState, espTs, 114, espMainLanes,
+    nextLanes: espNextLanes, etaMinutes: 545);
+Vector("ESP32 lanes next v2", espLanesNext, Esp32HudVectors.LanesNextV2);
+
+var espNextGroup = Group(espLanesNext, Esp32HudProtocolConstants.GroupG15_LANES_NEXT);
+Check(espNextGroup is { Length: 7 } && espNextGroup[0] == 2 &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espNextGroup.AsSpan(1)) == 0x0004 &&
+      espNextGroup[3] == 0x80 &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espNextGroup.AsSpan(4)) == 0x0001,
+    "ESP32 G15: next lane set uses the G12 layout");
+var espEtaGroup = Group(espLanesNext, Esp32HudProtocolConstants.GroupG16_ETA_LOCAL);
+Check(espEtaGroup is { Length: 2 } && BinaryPrimitives.ReadUInt16LittleEndian(espEtaGroup) == 545,
+    "ESP32 G16: 09:05 is 545 minutes from local midnight");
+
+var espSameNext = Esp32HudProtocol.EncodeSnapshot(espLanesNextState, espTs, 115, espMainLanes,
+    nextLanes: espMainLanes, etaMinutes: 545);
+Check(!HasGroup(espSameNext, Esp32HudProtocolConstants.GroupG15_LANES_NEXT),
+    "ESP32 G15: a next set equal to the main set is not sent");
+Check(HasGroup(espSameNext, Esp32HudProtocolConstants.GroupG12_LANES_V2),
+    "ESP32 G15: the main set still goes out when the next set is skipped");
+
+var espNoEta = Esp32HudProtocol.EncodeSnapshot(espLanesNextState, espTs, 116, espMainLanes,
+    etaMinutes: 1440);
+Check(!HasGroup(espNoEta, Esp32HudProtocolConstants.GroupG16_ETA_LOCAL),
+    "ESP32 G16: 1440 is out of range and never wraps to midnight");
+Check(HasGroup(espNoEta, Esp32HudProtocolConstants.GroupG12_LANES_V2),
+    "ESP32 G16: the rest of the snapshot is unaffected");
+
+var espIdleEta = Esp32HudProtocol.EncodeSnapshot(
+    State(false, observed: espTs) with { Mode = "idle", Active = false }, espTs, 117,
+    null, etaMinutes: 545);
+Check(!HasGroup(espIdleEta, Esp32HudProtocolConstants.GroupG16_ETA_LOCAL),
+    "ESP32 G16: idle snapshot carries no ETA group");
+
 var espEightLaneMessage = Esp32HudProtocol.EncodeState(
     State(true, "Right", 300, observed: espTs, lanes: "S,L,R,S,L,R,S,U"), true, espTs, 120);
 var espEightG2 = Group(espEightLaneMessage, Esp32HudProtocolConstants.GroupG2_LANES);
@@ -310,19 +352,22 @@ LaneCell[] espMaxLanes =
     new(0x0001, 0, false), new(0x0001, 0, false), new(0x0001, 0, false), new(0x0001, 0, false),
     new(0x0001, 0, false), new(0x0001, 0, false)
 ];
-var espMaxMessage = Esp32HudProtocol.EncodeSnapshot(espMaxState, espTs, 113, espMaxLanes);
+var espMaxMessage = Esp32HudProtocol.EncodeSnapshot(espMaxState, espTs, 113, espMaxLanes,
+    nextLanes: espMaxLanes, etaMinutes: 545);
 Vector("ESP32 lanes v2 max snapshot", espMaxMessage, Esp32HudVectors.MaxSnapshot);
-Check(espMaxMessage.Length == 195, "ESP32 max snapshot is 195 bytes");
+Check(espMaxMessage.Length == 196, "ESP32 max snapshot is 196 bytes");
 Check(espMaxMessage.Length <= Esp32HudProtocol.MaxSnapshotBytes,
     "ESP32 max snapshot stays within the 197-byte budget");
-Check(!HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG10_META) &&
+Check(!HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG15_LANES_NEXT) &&
+      !HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG10_META) &&
       !HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG7_ROAD_EVENT) &&
-      !HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG6_CAMERA),
-    "ESP32 budget drops G10, then G7, then G6");
+      !HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG6_CAMERA) &&
+      !HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG5_SPEED_LIMIT),
+    "ESP32 budget drops G15, then G10, then G7, then G6, then G5");
 Check(HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG12_LANES_V2) &&
       HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG11_ROUNDABOUT_EXIT) &&
-      HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG5_SPEED_LIMIT),
-    "ESP32 budget keeps G12, G11 and G5");
+      HasGroup(espMaxMessage, Esp32HudProtocolConstants.GroupG16_ETA_LOCAL),
+    "ESP32 budget keeps G12, G11 and G16");
 var espMaxNoLanes = Esp32HudProtocol.EncodeState(espMaxState, false, espTs, 113);
 Check(espMaxNoLanes.Length == 189, "ESP32 max snapshot without lanes keeps G10, G7 and G6");
 Check(espMaxNoLanes.Length + 2 + 25 == 216, "ESP32 max snapshot input is 216 bytes before the budget");
@@ -346,4 +391,137 @@ var espDirty = Group(espDirtyMessage, Esp32HudProtocolConstants.GroupG3_NEXT_STR
 Check(espDirty is not null && Encoding.UTF8.GetString(espDirty) == "ТестРоад",
     "ESP32 removes control characters from text");
 
+// ---- NaviMod receiver payload (modded Navigator broadcast) ----
+long naviModNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+Check(NaviModPayload.Parse(null, naviModNow) is null, "NaviMod: empty payload is ignored");
+Check(NaviModPayload.Parse("1\u0001RIGHT", naviModNow) is null, "NaviMod: truncated payload is ignored");
+Check(NaviModPayload.Parse("1\u0001UNKNOWN\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u00011763111111111", naviModNow) is null,
+    "NaviMod: payload without data is not a snapshot");
+var naviModPayload = "1\u0001RIGHT\u0001150\u00A0м\u0001\u0001" +
+    "!RIGHT90;LEFT90|STRAIGHT_AHEAD;STRAIGHT_AHEAD\u0001;;lane_kind_bus\u0001350 м\u000112 км\u000118 мин\u000118:40\u00010.34\u00018\u0001GREEN\u00011763111111111";
+var naviMod = NaviModPayload.Parse(naviModPayload, naviModNow);
+Check(naviMod is not null, "NaviMod: full route payload parses");
+Check(naviMod!.Maneuver == "Right" && naviMod.NextTurnDistanceMeters == 150, "NaviMod: action and distance map to internal labels");
+Check(naviMod.Lanes == "R!,L+S,S:bus", "NaviMod: lanes translate into the intermediate grammar");
+Check(naviMod.CameraDistanceMeters == 350 && naviMod.CameraObservedAtUnixMilliseconds == naviModNow, "NaviMod: camera distance parsed with its stamp");
+Check(naviMod.RemainingDistanceMeters == 12000 && naviMod.RemainingTimeSeconds == 1080, "NaviMod: eta distance and time parsed");
+// The panel payload the mod now sends: camera and ETA are filled, and the next
+// maneuver sits right before the timestamp (fields -3/-2), after traffic light.
+var panelPayload = string.Join("\u0001", "1", "LEFT", "300 м", "", "", "", "350 м", "12 км", "18 мин", "18:40", "0.42", "6", "GREEN", "RIGHT", "800 м", "17631111111111");
+var panel = NaviModPayload.Parse(panelPayload, naviModNow);
+Check(panel is not null, "NaviMod: panel with camera and eta parses");
+Check(panel!.CameraDistanceMeters == 350 && panel.RemainingDistanceMeters == 12000 && panel.RemainingTimeSeconds == 1080,
+    "NaviMod: camera and eta come from the panel fields, not from the notification");
+Check(panel.NextManeuver == "Right" && panel.NextManeuverDistanceMeters == 800,
+    "NaviMod: next maneuver is read right before the timestamp");
+Check(NaviModPayload.Parse(string.Join("\u0001", "1", "LEFT", "300 м", "", "", "", "", "", "", "", "0.42", "6", "GREEN", "", "", "17631111111111"), naviModNow) is { NextManeuver: null },
+    "NaviMod: empty next maneuver stays absent");
+// Payload v2: fields 16/17 carry the lane set of the next intersection.
+var v2Sentence = string.Join("\u0001", "1", "LEFT", "300 м", "", "LEFT90", "", "", "", "", "", "0.42", "6", "GREEN", "STRAIGHT", "800 м", "LEFT90;RIGHT90", "RIGHT90;", "17631111111111");
+var v2 = NaviModPayload.Parse(v2Sentence, naviModNow);
+Check(v2 is not null && v2.Lanes == "L", "NaviMod v2: the main lane set is still field 5");
+Check(v2!.NextLanes == "L,R", "NaviMod v2: next lane set comes from fields 16/17");
+Check(v2.NextManeuver == "Straight" && v2.NextManeuverDistanceMeters == 800,
+    "NaviMod v2: next maneuver offsets follow the 18-field layout");
+Check(v2.NextLanesObservedAtUnixMilliseconds == naviModNow, "NaviMod v2: next lanes carry their own freshness stamp");
+var v2None = NaviModPayload.Parse(string.Join("\u0001", "1", "LEFT", "300 м", "", "LEFT90", "", "", "", "", "", "0.42", "6", "GREEN", "", "", "-", "", "17631111111111"), naviModNow);
+Check(v2None is not null && v2None.NextLanes is null, "NaviMod v2: '-' means no next lane set, not a lane row");
+var v2Old = NaviModPayload.Parse(string.Join("\u0001", "1", "LEFT", "300 м", "", "LEFT90", "", "", "", "", "", "0.42", "6", "GREEN", "", "", "17631111111111"), naviModNow);
+Check(v2Old is not null && v2Old.NextLanes is null, "NaviMod v1 payload has no next lane set");
+// Capability, not truthiness: the receiver must be able to tell a patched
+// Navigator with the v2 mod from an older build, so the HUD can say what it
+// does not get instead of silently showing nothing.
+Check(v2.ModPayloadVersion == 2 && v2Old!.ModPayloadVersion == 1,
+    "NaviMod: payload version distinguishes patched builds");
+Check(naviMod.Source == "navimod" && naviMod.SourceTimestamp == 1763111111111, "NaviMod: source and diagnostic timestamp preserved");
+Check(NaviModPayload.Parse("0\u0001UNKNOWN\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u00011763111111111", naviModNow) is null,
+    "NaviMod: empty panel is not an active snapshot");
+foreach (var (action, label) in new[] { ("HARD_LEFT", "LeftSharp"), ("SLIGHT_RIGHT", "RightWide"), ("UTURN_LEFT", "UTurnLeft"),
+    ("TURN_LEFT", "Left"), ("TURN_RIGHT", "Right"), ("DRIVE_STRAIGHT", "Straight"),
+    ("ENTER_ROUNDABOUT", "Roundabout"), ("EXIT_RIGHT", "Right"), ("EXIT_LEFT", "Left"),
+    ("FORK_LEFT", "LeftFork"), ("FINISH", "Finish"),
+    ("STRAIGHT", "Straight"), ("BOARD_FERRY", null), ("", null) })
+    Check(NaviModPayload.MapManeuver(action) == label, "NaviMod: maneuver map " + action);
+Check(NaviModPayload.ParseDistanceMeters("1,2 км") == 1200 && NaviModPayload.ParseDistanceMeters("300 м") == 300 &&
+    NaviModPayload.ParseDistanceMeters("1 км 500 м") == 1500 && NaviModPayload.ParseDistanceMeters("на месте") is null,
+    "NaviMod: distance strings parse");
+Check(NaviModPayload.ParseDurationSeconds("1 ч 20 мин") == 4800 && NaviModPayload.ParseDurationSeconds("30 сек") == 30,
+    "NaviMod: eta duration strings parse");
+Check(NaviModPayload.ParseSpeedLimit("60 км/ч") == 60 && NaviModPayload.ParseSpeedLimit("90") == 90 &&
+    NaviModPayload.ParseSpeedLimit("") is null, "NaviMod: speed limit strings parse");
+Check(NaviModPayload.TranslateLanes(null, null) is null && NaviModPayload.TranslateLanes("null", null) is null,
+    "NaviMod: absent lanes stay absent");
+Check(NaviModPayload.TranslateLanes("STRAIGHT_AHEAD;UNKNOWN_DIRECTION;LEFT_SHIFT;RIGHT_FROM_LEFT", null) == "S,?,SHL,RFL",
+    "NaviMod: every LaneDirection name maps, unknown becomes mask 0");
+foreach (var (id, token) in new[] {
+    ("context_lane_straightahead_large", "S"), ("context_lane_left45_large", "SL"),
+    ("context_lane_left90_large", "L"), ("context_lane_left135_large", "L135"),
+    ("context_lane_left180_small", "U"), ("context_lane_right45_large", "SR"),
+    ("context_lane_right90_large", "R"), ("context_lane_right135_large", "R135"),
+    ("context_lane_right180_small", "UR"), ("context_lane_leftshift_large", "SHL"),
+    ("context_lane_rightshift_small", "SHR"),
+    ("mapkit_styling_automotive_context_lane_leftfromright_small", "LFR"),
+    ("mapkit_styling_automotive_context_lane_rightfromleft_large", "RFL") })
+    Check(NaviModPayload.MapDirectionId(id) == token, "NaviMod: drawable id maps " + id);
+var naviModUiPayload = "1\u0001\u0001\u0001\u0001" +
+    "!context_lane_right90_large|context_lane_straightahead_large;" +
+    "context_lane_left90_large;context_lane_straightahead_large\u0001;;context_lane_bus_ru" +
+    "\u0001\u0001\u0001\u0001\u0001null\u0001null\u0001\u00011763111111111";
+var naviModUi = NaviModPayload.Parse(naviModUiPayload, naviModNow);
+Check(naviModUi is not null, "NaviMod: foreground balloon payload parses");
+// The mod appends the next maneuver before the timestamp: "... | next | nextM | ts".
+var naviModNextPayload = naviModUiPayload.Replace(
+    "1763111111111", "TURN_LEFT\u0001250 м\u00011763111111111");
+var naviModNext = NaviModPayload.Parse(naviModNextPayload, naviModNow);
+Check(naviModNext is not null && naviModNext.NextManeuver == "Left" && naviModNext.NextManeuverDistanceMeters == 250,
+    "NaviMod: next maneuver and its distance parsed");
+Check(naviModUi!.Lanes == "R+S!,L,S:bus", "NaviMod: drawable ids become a G12 lane row");
+Check(naviModUi.Maneuver is null && naviModUi.SpeedLimitKph == 0,
+    "NaviMod: balloon payload carries lanes only");
+NaviModState.Apply(naviModPayload, naviModNow);
+Check(NaviModState.Fresh(naviModNow + 1000) is not null, "NaviMod: state is served while fresh");
+var naviModPanelOnly = "1\u0001LEFT\u000150 м\u0001\u0001\u0001\u0001130 м\u0001\u00015 км\u000112 мин\u0001\u0001null\u0001null\u0001\u00011763111111111";
+NaviModState.Apply(naviModPanelOnly, naviModNow + 500);
+var merged = NaviModState.Fresh(naviModNow + 1000);
+Check(merged is not null && merged.Maneuver == "Left" && merged.Lanes == "R!,L+S,S:bus",
+    "NaviMod: a panel update keeps fresh lanes from the balloon");
+Check(NaviModState.Fresh(naviModNow + 4000) is { Lanes: not null, Maneuver: null },
+    "NaviMod: lanes outlive the panel (the Navigator is silent between two lane panels)");
+Check(NaviModState.Fresh(naviModNow + 130000) is null,
+    "NaviMod: lanes expire after their safety TTL");
+NaviModState.Apply(naviModPanelOnly, naviModNow + 4200);
+var panelOnly = NaviModState.Fresh(naviModNow + 4400);
+Check(panelOnly is not null && panelOnly.Maneuver == "Left", "NaviMod: a panel update keeps the maneuver");
+Check(NaviModState.Fresh(naviModNow + 130000) is null,
+    "NaviMod: lanes expire only by the safety TTL (an explicit '-' clears them right away)");
+NaviModState.ApplySpeedLimit("60 км/ч", naviModNow + 4500);
+Check(NaviModState.Fresh(naviModNow + 4600)!.SpeedLimitKph == 60, "NaviMod: speed limit broadcast merges into the snapshot");
+var laneClear = "1\u0001\u0001\u0001\u0001-\u0001\u0001\u0001\u0001\u0001\u0001null\u0001null\u0001\u00011763111111112";
+NaviModState.Apply(laneClear, naviModNow + 4700);
+Check(NaviModState.Fresh(naviModNow + 4800) is { Lanes: not null },
+    "NaviMod: '-' keeps the row during the grace period");
+Check(NaviModState.Fresh(naviModNow + 8000) is null or { Lanes: null },
+    "NaviMod: '-' hides the row after the grace period");
+NaviModState.Apply(naviModUiPayload, naviModNow + 4900);
+Check(NaviModState.Fresh(naviModNow + 5000)!.Lanes is not null,
+    "NaviMod: a lane row arriving inside the grace period cancels the hide");
+var naviModEncoded = Esp32HudProtocol.EncodeState(naviMod!, true, naviModNow + 100, 200);
+var naviModG1 = Group(naviModEncoded, Esp32HudProtocolConstants.GroupG1_MANEUVER);
+Check(naviModG1 is { Length: 5 } && naviModG1[0] == Esp32HudProtocolConstants.MANEUVER_KIND_RIGHT &&
+    BinaryPrimitives.ReadUInt32LittleEndian(naviModG1.AsSpan(1)) == 150,
+    "NaviMod: payload becomes a G1 maneuver on the wire");
+var naviModG12 = Group(naviModEncoded, Esp32HudProtocolConstants.GroupG12_LANES_V2);
+Check(naviModG12 is { Length: 10 } && naviModG12[0] == 3 &&
+    BinaryPrimitives.ReadUInt16LittleEndian(naviModG12.AsSpan(1)) == 0x0040 &&
+    naviModG12[3] == 0x80 &&
+    BinaryPrimitives.ReadUInt16LittleEndian(naviModG12.AsSpan(4)) == 0x0005 &&
+    BinaryPrimitives.ReadUInt16LittleEndian(naviModG12.AsSpan(7)) == 0x0001 &&
+    naviModG12[9] == Esp32HudProtocolConstants.LANE_KIND_BUS,
+    "NaviMod: lanes become a G12 v2 panel with recommendation and lane kind");
+Check(HasGroup(naviModEncoded, Esp32HudProtocolConstants.GroupG6_CAMERA) &&
+      HasGroup(naviModEncoded, Esp32HudProtocolConstants.GroupG8_REMAINING) &&
+      !HasGroup(naviModEncoded, Esp32HudProtocolConstants.GroupG5_SPEED_LIMIT),
+    "NaviMod: camera and eta encoded, no speed limit without its broadcast");
+
 Console.WriteLine($"PASS: {checks} head-unit protocol/transport/recovery checks");
+

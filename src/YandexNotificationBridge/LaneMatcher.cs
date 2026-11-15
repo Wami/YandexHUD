@@ -34,6 +34,11 @@ internal static class LaneMatcher
     [ ("bus", 1), ("tram", 2), ("bike", 3), ("taxi", 4) ];
     private const ushort KnownMask = 0x1FFF;
 
+    // Upper bound of directions in one intermediate cell. G12 carries the full
+    // mask, so more than one direction per cell is legal; the cap keeps junk
+    // out without rejecting a genuine "straight + left + right" cell.
+    internal const int MaxDirectionsPerCell = 4;
+
     internal static ushort Bit(string token)
     {
         foreach (var direction in Directions)
@@ -58,7 +63,7 @@ internal static class LaneMatcher
                 mask |= bit;
                 signs++;
                 if (index == text.Length || text[index] != '+') break;
-                if (signs == 2) return false;
+                if (signs == MaxDirectionsPerCell) return false;
                 index++;
             }
         bool recommended = index < text.Length && text[index] == '!';

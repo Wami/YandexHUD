@@ -17,7 +17,11 @@ internal static class Esp32HudVectors
     public const string LanesV2Compound = "01016e00000000000101010205022c0100000d07024100800100000b0a000000b92f5d9a0100004b21";
     public const string LanesV2SpecialBus = "01016f0000000000010101020509960000000d0a030400800100010100010b0a010100b92f5d9a010000588c";
     public const string LanesV2Kind5 = "01017000000000000101010d04010100050b0a000000b92f5d9a0100003aae";
-    public const string MaxSnapshot = "010171000000000001010102050cfa0000000c01020d19084100800100010100000100000100000100000100000100000440d09fd180d0bed181d0bfd0b5d0bad18220d0a8d0b5d181d182d0b8d0b4d0b5d181d18fd182d0b8d0bbd0b5d182d0b8d18f20d09ed0bad182d18fd0b1d180d18f0540d09fd0bbd0bed189d0b0d0b4d18c20d09ad180d0b0d181d0bdd0bed0bfd180d0b5d181d0bdd0b5d0bdd181d0bad0b0d18f20d097d0b0d181d182d0b0d0b2d0b006013c0908d43000006a0e0000bdab";
+    public const string LanesNextV2 = "01017200000000000101010205022c0100000d0702410080010000100702040080010000110221020b0a000000b92f5d9a010000bfbb";
+    public const string LanesBitmapSingle = "01030100000000000e0b0001080204030002030b001b56";
+    public const string LanesBitmapChunk0 = "01030200000000000e090002040404040104007eca";
+    public const string LanesBitmapChunk1 = "01030300000000000e09010204040004000402cbaf";
+    public const string MaxSnapshot = "010171000000000001010102050cfa0000000c01020d1908410080010001010000010000010000010000010000010000110221020440d09fd180d0bed181d0bfd0b5d0bad18220d0a8d0b5d181d182d0b8d0b4d0b5d181d18fd182d0b8d0bbd0b5d182d0b8d18f20d09ed0bad182d18fd0b1d180d18f0540d09fd0bbd0bed189d0b0d0b4d18c20d09ad180d0b0d181d0bdd0bed0bfd180d0b5d181d0bdd0b5d0bdd181d0bad0b0d18f20d097d0b0d181d182d0b0d0b2d0b00908d43000006a0e0000b3d0";
 
     public static readonly (string Id, string Hex)[] All =
     [
@@ -35,6 +39,10 @@ internal static class Esp32HudVectors
         ("lanes_v2_compound", LanesV2Compound),
         ("lanes_v2_special_bus", LanesV2SpecialBus),
         ("lanes_v2_kind5", LanesV2Kind5),
+        ("lanes_next_v2", LanesNextV2),
+        ("lanes_bitmap_single", LanesBitmapSingle),
+        ("lanes_bitmap_chunk0", LanesBitmapChunk0),
+        ("lanes_bitmap_chunk1", LanesBitmapChunk1),
         ("max_snapshot", MaxSnapshot),
     ];
     public const string BadCrc = "010164000000000001fe000b0a000000b92f5d9a0100009bf2";
@@ -46,4 +54,7 @@ internal static class Esp32HudVectors
     public const string LanesV2BadLength = "01017100000000000101010d05010100800006013c9452";
     public const string LanesV2Count9 = "01017200000000000101010d190901000001000001000001000001000001000001000001000006013cd742";
     public const string LanesV2ReservedBits = "01017300000000000101010d040100200006013c65c2";
+    public const string LanesNextBadLength = "0101730000000000010101110221021004020100006682";
+    public const string LanesNextReservedBits = "0101730000000000010101110221021004010120005c1f";
+    public const string EtaOutOfRange = "01017300000000000101011102a005cf2c";
 }

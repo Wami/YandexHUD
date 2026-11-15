@@ -122,7 +122,7 @@ internal static class CameraReaderSelfTest
             using var unknownDirection = maps.GetDrawable(Id("context_lane_unknowndirection_large", "drawable"))!;
             unknownDirection.Alpha = 255;
             var unknownCell = LaneRecognizer.RecognizeCell(maps, unknownDirection);
-            if (unknownCell is not { Mask: 0 } || !LaneMatcher.HasRecommendation(new[] { "?" }))
+            if (unknownCell is not { Mask: 0 } || unknownCell.Value.Recommended)
                 throw new InvalidOperationException("Unknown direction cell failed: " + unknownCell);
             count++;
             foreach (var kind in new[] { ("bus_ru", 1), ("tram", 2), ("bike", 3), ("taxi", 4) })
@@ -149,7 +149,8 @@ internal static class CameraReaderSelfTest
                 right.SetBounds(0, 0, 132, 132);
                 right.Alpha = 102;                        // secondary direction, as in the notification
                 right.Draw(canvas);
-                var compound = LaneRecognizer.RecognizeCell(maps, bitmap);
+                using var compoundDrawable = new BitmapDrawable(maps.Resources, bitmap);
+                var compound = LaneRecognizer.RecognizeCell(maps, compoundDrawable);
                 if (compound is null || compound.Value.Mask != 0x0041)
                     throw new InvalidOperationException("Compound lane cell failed: " + compound);
                 count++;

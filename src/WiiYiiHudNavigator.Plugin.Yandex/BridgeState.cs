@@ -13,6 +13,10 @@ public sealed record BridgeState(
     bool ScreenReaderConnected = false, long SourceTimestamp = 0,
     string? Lanes = null, long LanesObservedAtUnixMilliseconds = 0)
 {
+    // Lanes arrive only when the Navigator's markup changes, so they are held
+    // until the mod says "no lanes" instead of expiring on a short timer.
+    internal const long LaneHoldMilliseconds = 30_000;
+
     public HudNavigationData? ToHudData(bool latinText = true, bool showLanes = true)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -65,8 +69,12 @@ public sealed record BridgeState(
     private LaneGuidance ReadLanes(bool enabled, long now)
     {
         // An empty list is ignored by the host. Send an explicit Cancel lane.
+        // The foreground lane payload is event-driven: the Navigator emits it
+        // only when the markup changes, so a 5 s window erased lanes that are
+        // still on the driver's screen. An explicit "-"/absent lane set is what
+        // clears them now; the window only guards against a dead channel.
         if (!enabled || !Active || Maneuver == "Rerouting" || Lanes is null ||
-            LanesObservedAtUnixMilliseconds < now - 5000 || LanesObservedAtUnixMilliseconds > now + 1000)
+            LanesObservedAtUnixMilliseconds < now - LaneHoldMilliseconds || LanesObservedAtUnixMilliseconds > now + 1000)
             return ClearLanes();
         var items = Lanes.Split(',');
         if (items.Length is < 1 or > 8) return ClearLanes();
@@ -78,9 +86,12 @@ public sealed record BridgeState(
             var name = selected ? item[..^1] : item;
             LaneDirection? direction = name switch
             {
-                "S" => LaneDirection.Straight, "L" => LaneDirection.Left,
-                "R" => LaneDirection.Right, "U" => LaneDirection.TurnAroundLeft,
-                "SR" => LaneDirection.SlightRight, _ => null
+                "S" => LaneDirection.Straight,
+                "L" or "SL" or "L135" or "LFR" or "SHL" => LaneDirection.Left,
+                "R" or "R135" or "RFL" or "SHR" => LaneDirection.Right,
+                "U" or "UR" => LaneDirection.TurnAroundLeft,
+                "SR" => LaneDirection.SlightRight,
+                _ => null
             };
             if (direction is null) return ClearLanes();
             lanes.Add(new Lane(direction.Value, selected));

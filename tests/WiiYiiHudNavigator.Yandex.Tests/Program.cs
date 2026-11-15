@@ -225,7 +225,7 @@ Equal((byte)0x0F, bytes[3], "native lanes terminate with cancel");
 Equal((byte)0x0F, lanesState.ToHudData(showLanes: false)!.LaneGuidance!.ToByteArray()[0], "disable immediately clears lane row");
 foreach (var invalid in new[] { lanesState with { Active = false }, lanesState with { Lanes = null },
     lanesState with { Lanes = "L,S,R" }, lanesState with { Lanes = "L!,bad,R" },
-    lanesState with { LanesObservedAtUnixMilliseconds = now - 6000 },
+    lanesState with { LanesObservedAtUnixMilliseconds = now - 31000 },
     lanesState with { LanesObservedAtUnixMilliseconds = now + 2000 } })
     Equal((byte)0x0F, invalid.ToHudData()!.LaneGuidance!.ToByteArray()[0], "missing, invalid or stale lanes send explicit cancel");
 // Lanes grammar (spec "Допущения (полосы)", protocol 6.7/6.8): the notification
@@ -264,8 +264,11 @@ Equal((ushort)0x0009, longTokenCell.Mask, "longest match keeps both directions")
 Equal("S+L135", LaneGrammar.Serialize([longTokenCell]), "direction tokens are serialized in canonical order");
 Equal(true, LaneGrammar.TryParseList("?", out var unknownRow), "row with an unknown direction parses");
 Equal((ushort)0x0000, unknownRow[0].Mask, "row with an unknown direction is mask 0");
-foreach (string rejectedRow in new[] { "", ",", "S,", ",S", "S++R", "S R", "S+R+L", "SS", "?+S", "??", "S!x", "S:car", "S:bus:taxi", "s" })
+foreach (string rejectedRow in new[] { "", ",", "S,", ",S", "S++R", "S R", "SS", "?+S", "??", "S!x", "S:car", "S:bus:taxi", "s" })
     Equal(false, LaneGrammar.TryParseList(rejectedRow, out _), "invalid lane row rejected: " + rejectedRow);
+Equal(true, LaneGrammar.TryParseList("S+R+L", out var tripleCell), "three-direction cell parses");
+Equal((ushort)0x0045, tripleCell[0].Mask, "three-direction cell keeps the full mask");
+Equal(true, LaneGrammar.TryParseList("S+SR+R+UR", out var quadCell), "four-direction cell parses");
 Equal((byte)0x80, (lanesState with { Lanes = "S!" }).ToHudData()!.LaneGuidance!.ToByteArray()[0], "C1 keeps a simple recommended lane");
 Equal(LaneDirection.SlightRight, (lanesState with { Lanes = "SR,S!" }).ToHudData()!.LaneGuidance!.Lanes[0].Direction,
     "C1 keeps right45 for SR");

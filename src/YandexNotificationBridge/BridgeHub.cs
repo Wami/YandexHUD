@@ -35,9 +35,33 @@ internal static class BridgeHub
         now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         lock (Gate)
         {
-            var state = Selector.Select(screen, notification, now) with { ScreenReaderConnected = YandexScreenService.Connected };
-            var comparison = state with { Sequence = 0, UpdatedAtUnixMilliseconds = 0, ObservedAtUnixMilliseconds = 0, CameraObservedAtUnixMilliseconds = 0, SourceTimestamp = 0, LanesObservedAtUnixMilliseconds = 0 };
-            var previous = _current with { Sequence = 0, UpdatedAtUnixMilliseconds = 0, ObservedAtUnixMilliseconds = 0, CameraObservedAtUnixMilliseconds = 0, SourceTimestamp = 0, LanesObservedAtUnixMilliseconds = 0 };
+            BridgeState selected;
+            var mod = NaviModState.Fresh(now);
+            if (mod is not null)
+            {
+                selected = mod with { ScreenReaderConnected = YandexScreenService.Connected };
+            }
+            else
+            {
+                selected = Selector.Select(screen, notification, now) with { ScreenReaderConnected = YandexScreenService.Connected };
+            }
+            // The mod emits lanes only when the markup changes, while every other
+            // field is refreshed continuously. Without this carry-over the next
+            // snapshot (a metre closer to the turn) would drop the lane row.
+            var previousState = _current;
+            if (selected.Lanes is null && previousState.Lanes is not null &&
+                previousState.LanesObservedAtUnixMilliseconds >= now - BridgeState.LaneHoldMilliseconds &&
+                previousState.LanesObservedAtUnixMilliseconds <= now + 1000)
+            {
+                selected = selected with
+                {
+                    Lanes = previousState.Lanes,
+                    LanesObservedAtUnixMilliseconds = previousState.LanesObservedAtUnixMilliseconds
+                };
+            }
+            var state = selected;
+            var comparison = state with { Sequence = 0, UpdatedAtUnixMilliseconds = 0, ObservedAtUnixMilliseconds = 0, CameraObservedAtUnixMilliseconds = 0, SourceTimestamp = 0, LanesObservedAtUnixMilliseconds = 0, NextLanesObservedAtUnixMilliseconds = 0 };
+            var previous = _current with { Sequence = 0, UpdatedAtUnixMilliseconds = 0, ObservedAtUnixMilliseconds = 0, CameraObservedAtUnixMilliseconds = 0, SourceTimestamp = 0, LanesObservedAtUnixMilliseconds = 0, NextLanesObservedAtUnixMilliseconds = 0 };
             bool changed = comparison != previous;
             if (changed) _sequence++;
             state = state with { Sequence = _sequence, UpdatedAtUnixMilliseconds = changed ? now : _current.UpdatedAtUnixMilliseconds,

@@ -11,6 +11,7 @@ internal static class Esp32HudProtocolConstants
     public const byte Version = 1;
     public const byte TypeStateSnapshot = 1;
     public const byte TypePosition = 2;
+    public const byte TypeLaneRaster = 3;
     public const byte FragmentMagic = 0xFA;
     public const int FragmentHeaderBytes = 3;
     public const int FragmentGapMs = 50;
@@ -29,6 +30,10 @@ internal static class Esp32HudProtocolConstants
     public const byte GroupG10_META = 0x0B;
     public const byte GroupG11_ROUNDABOUT_EXIT = 0x0C;
     public const byte GroupG12_LANES_V2 = 0x0D;
+    public const byte GroupG13_LANES_BITMAP = 0x0E;
+    public const byte GroupG14_NEXT_MANEUVER = 0x0F;
+    public const byte GroupG15_LANES_NEXT = 0x10;
+    public const byte GroupG16_ETA_LOCAL = 0x11;
 
     // mode
     public const byte MODE_IDLE = 0;
@@ -72,12 +77,19 @@ internal static class Esp32HudProtocolConstants
     public const byte LANE_KIND_BIKE = 3;
     public const byte LANE_KIND_TAXI = 4;
 
+    // lane_bitmap_level
+    public const byte LANE_BITMAP_LEVEL_TRANSPARENT = 0;
+    public const byte LANE_BITMAP_LEVEL_DIM = 1;
+    public const byte LANE_BITMAP_LEVEL_NORMAL = 2;
+    public const byte LANE_BITMAP_LEVEL_BRIGHT = 3;
+
     // g10_source
     public const byte G10_SOURCE_NOTIFICATION = 0;
     public const byte G10_SOURCE_SCREEN = 1;
 
     // single-bit masks
     public const ushort LaneV2FlagsRecommended = 1 << 7;
+    public const ushort LaneBitmapFlagsHeader = 1 << 2;
     public const ushort LaneManeuverMaskStraight = 1 << 0;
     public const ushort LaneManeuverMaskLeft45 = 1 << 1;
     public const ushort LaneManeuverMaskLeft90 = 1 << 2;

@@ -33,6 +33,7 @@ public sealed class YandexScreenService : AccessibilityService
 #endif
     internal static string? ManeuverDescription { get; private set; }
     internal static long ManeuverDescriptionAt { get; private set; }
+
 #if DEBUG && HEADUNIT
     // Reproduce an image-only legacy balloon on the connected modern Navigator.
     internal static bool IgnoreDescriptionsForProbe;

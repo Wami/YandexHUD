@@ -49,6 +49,7 @@ public sealed class HudService : Service
     private bool _destroyed, _restart;
     private int _renewRequested;
     private WakeReceiver? _receiver;
+    private NaviModReceiver? _naviReceiver;
     private static string _status = "Выберите HUD кнопкой «Найти HUD».";
     internal static string Status => Volatile.Read(ref _status);
     internal static bool Running { get; private set; }
@@ -79,6 +80,11 @@ public sealed class HudService : Service
         filter.AddAction(Intent.ActionScreenOn); filter.AddAction(Intent.ActionUserPresent);
         if (OperatingSystem.IsAndroidVersionAtLeast(33)) RegisterReceiver(_receiver, filter, ReceiverFlags.Exported);
         else RegisterReceiver(_receiver, filter);
+        _naviReceiver = new NaviModReceiver();
+        var naviFilter = new IntentFilter(NaviModPayload.ActionPanel);
+        naviFilter.AddAction(NaviModPayload.ActionSpeedLimit);
+        if (OperatingSystem.IsAndroidVersionAtLeast(33)) RegisterReceiver(_naviReceiver, naviFilter, ReceiverFlags.Exported);
+        else RegisterReceiver(_naviReceiver, naviFilter);
     }
 
     public override IBinder? OnBind(Intent? intent) => null;
@@ -340,7 +346,11 @@ public sealed class HudService : Service
                     var check = checkStart > 0 ? HudArrowCheck.At(SystemClock.ElapsedRealtime() - checkStart) : null;
                     if (connection is IEsp32HudTransport esp32)
                     {
-                        await esp32.SendStateAsync(BridgeHub.Current, Options.Lanes, attempt.Token);
+                        var snapshot = BridgeHub.Current;
+                        if (Options.Lanes && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 5000 < 1200)
+                            Android.Util.Log.Info("YhudLanes",
+                                $"lanes='{snapshot.Lanes}' stamp={snapshot.LanesObservedAtUnixMilliseconds} now={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+                        await esp32.SendStateAsync(snapshot, Options.Lanes, attempt.Token);
                         LastDirection = "ESP32 / " + (BridgeHub.Current.Maneuver ?? "—");
                         SetStatus("ESP32 HUD подключён · данные передаются");
                     }
@@ -437,6 +447,7 @@ public sealed class HudService : Service
         _destroyed = true; _cancel?.Cancel(); Running = false; Connected = false;
         TransportSupportsLocation = false; StopLocation();
         if (_receiver is not null) { try { UnregisterReceiver(_receiver); } catch (Exception) { } }
+        if (_naviReceiver is not null) { try { UnregisterReceiver(_naviReceiver); } catch (Exception) { } }
         base.OnDestroy();
     }
 

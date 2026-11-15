@@ -17,6 +17,7 @@
     <Compile Include="../../src/YandexNotificationBridge/SourceSelector.cs" Link="SourceSelector.cs" />
     <Compile Include="../../src/YandexNotificationBridge/CameraText.cs" Link="CameraText.cs" />
     <Compile Include="../../src/YandexNotificationBridge/LaneMatcher.cs" Link="LaneMatcher.cs" />
+    <Compile Include="../../src/YandexNotificationBridge/NaviModPayload.cs" Link="NaviModPayload.cs" />
     <Compile Include="../../src/WiiYiiHudNavigator.Plugin.Yandex/YandexNotificationParser.cs" Link="YandexNotificationParser.cs" />
     <Compile Include="../../src/WiiYiiHudNavigator.Plugin.Yandex/BridgeState.cs" Link="BridgeState.cs" />
     <Compile Include="../../src/WiiYiiHudNavigator.Common/Models/HudNavigationData.cs" Link="HudNavigationData.cs" />

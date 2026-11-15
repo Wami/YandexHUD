@@ -88,10 +88,15 @@ internal sealed class Esp32HudBle : IDisposable
         if (!Connected || _gatt is null || _writer is null) throw new IOException("HUD отключён");
         var chunks = Esp32HudProtocol.Fragment(message, Mtu);
         bool noResponse = (_writer.Properties & GattProperty.WriteNoResponse) != 0;
+        // One transient GATT status used to poison the whole session: the flag
+        // was never cleared, so every following write threw, the transport was
+        // disposed and the link entered a reconnect loop. Errors are consumed
+        // per write instead.
         for (int i = 0; i < chunks.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (!_callbacks.Alive || _callbacks.WriteError is { }) throw new IOException("Связь с HUD прервана");
+            if (!_callbacks.Alive) throw new IOException("HUD отключён");
+            Volatile.Write(ref _callbacks.WriteError, null);
             var completion = noResponse ? null : new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             Volatile.Write(ref _callbacks.Write, completion);
             var type = noResponse ? GattWriteType.NoResponse : GattWriteType.Default;
@@ -106,8 +111,14 @@ internal sealed class Esp32HudBle : IDisposable
             }
             if (!accepted) throw new IOException("Bluetooth отклонил запись в HUD");
             if (completion is not null) await CheckAsync(completion.Task, 3, CancellationToken.None, "Запись в HUD");
-            if (i + 1 < chunks.Count)
-                await Task.Delay(Esp32HudProtocolConstants.FragmentGapMs, token);
+            if (noResponse)
+            {
+                // The status callback for write-without-response arrives after
+                // the call returns; give it the gap before moving on.
+                if (i + 1 < chunks.Count) await Task.Delay(Esp32HudProtocolConstants.FragmentGapMs, token);
+                var error = Volatile.Read(ref _callbacks.WriteError);
+                if (error is not null) throw new IOException("Запись в HUD: " + error);
+            }
         }
     }
 
@@ -139,7 +150,7 @@ internal sealed class Esp32HudBle : IDisposable
         internal readonly TaskCompletionSource<int> Discovery = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource<int> Mtu = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource<int>? Write;
-        internal string? WriteError;
+        internal volatile string? WriteError;
 
         internal void Fail(int status)
         {
