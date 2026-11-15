@@ -22,6 +22,7 @@ internal static class Esp32HudVectors
     public const string LanesBitmapChunk0 = "01030200000000000e090002040404040104007eca";
     public const string LanesBitmapChunk1 = "01030300000000000e09010204040004000402cbaf";
     public const string MaxSnapshot = "010171000000000001010102050cfa0000000c01020d1908410080010001010000010000010000010000010000010000110221020440d09fd180d0bed181d0bfd0b5d0bad18220d0a8d0b5d181d182d0b8d0b4d0b5d181d18fd182d0b8d0bbd0b5d182d0b8d18f20d09ed0bad182d18fd0b1d180d18f0540d09fd0bbd0bed189d0b0d0b4d18c20d09ad180d0b0d181d0bdd0bed0bfd180d0b5d181d0bdd0b5d0bdd181d0bad0b0d18f20d097d0b0d181d182d0b0d0b2d0b00908d43000006a0e0000b3d0";
+    public const string LanesEmphasisV2 = "01017300000000000101010d0702210080010000120502200000008e2c";
 
     public static readonly (string Id, string Hex)[] All =
     [
@@ -44,7 +45,9 @@ internal static class Esp32HudVectors
         ("lanes_bitmap_chunk0", LanesBitmapChunk0),
         ("lanes_bitmap_chunk1", LanesBitmapChunk1),
         ("max_snapshot", MaxSnapshot),
+        ("lanes_emphasis_v2", LanesEmphasisV2),
     ];
+    public const string LanesEmphasisNotSubset = "01017400000000000101010d070221008001000012050202000000853e";
     public const string BadCrc = "010164000000000001fe000b0a000000b92f5d9a0100009bf2";
     public const string UnknownVersion = "02016400000000000101000b0a000000b92f5d9a010000865d";
     public const string UnknownType = "01096400000000000101000b0a000000b92f5d9a01000038ac";

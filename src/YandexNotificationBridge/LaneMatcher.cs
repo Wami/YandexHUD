@@ -4,13 +4,16 @@ namespace YandexNotificationBridge;
 
 // Intermediate lane row shared by the notification reader and the ESP32 encoder:
 //   list = cell ("," cell)*
-//   cell = (dir ["+" dir] | "?") ["!"] [":" kind]
+//   cell = (dir ["+" dir] | "?") ["!"] ["~" dir ("+" dir)*] [":" kind]
 // dir tokens: S straight, SL left45, L left90, L135 left135, U left180,
 // SR right45, R right90, R135 right135, UR right180, SHL/SHR shift,
 // LFR left from the right lane, RFL right from the left lane; "?" is an unknown
 // direction (mask 0). kind: bus, tram, bike, taxi.
+// "~" lists the directions of the same cell drawn dimmed (protocol G17): the
+// highlighted direction is mask & ~dim. A cell without "~" is highlighted as a
+// whole, which is the plain G12 behaviour.
 // Only LaneRecognizer touches bitmaps, so this file compiles without Android.
-internal readonly record struct LaneCell(ushort Mask, int Kind, bool Recommended);
+internal readonly record struct LaneCell(ushort Mask, int Kind, bool Recommended, ushort DimMask = 0);
 
 internal static class LaneMatcher
 {
@@ -68,6 +71,22 @@ internal static class LaneMatcher
             }
         bool recommended = index < text.Length && text[index] == '!';
         if (recommended) index++;
+        ushort dim = 0;
+        if (index < text.Length && text[index] == '~')
+        {
+            index++;
+            while (true)
+            {
+                if (!TryDirection(text, ref index, out ushort bit)) return false;
+                if ((dim & bit) != 0) return false;
+                dim |= bit;
+                if (index == text.Length || text[index] != '+') break;
+                index++;
+            }
+            // A dimmed direction the cell does not lead to makes no sense, and
+            // protocol 5.17 drops such a G17 on the receiving side anyway.
+            if ((dim & ~mask) != 0) return false;
+        }
         int kind = 0;
         if (index < text.Length && text[index] == ':')
         {
@@ -76,7 +95,7 @@ internal static class LaneMatcher
             index = text.Length;
         }
         if (index != text.Length) return false;
-        cell = new LaneCell(mask, kind, recommended);
+        cell = new LaneCell(mask, kind, recommended, dim);
         return true;
     }
 
@@ -118,6 +137,18 @@ internal static class LaneMatcher
             }
         }
         if (cell.Recommended) text.Append('!');
+        if (cell.DimMask != 0)
+        {
+            text.Append('~');
+            bool firstDim = true;
+            foreach (var direction in Directions)
+            {
+                if ((cell.DimMask & direction.Bit) == 0) continue;
+                if (!firstDim) text.Append('+');
+                text.Append(direction.Token);
+                firstDim = false;
+            }
+        }
         if (cell.Kind != 0) text.Append(':').Append(KindName(cell.Kind));
         return text.ToString();
     }
@@ -161,7 +192,8 @@ internal static class LaneMatcher
     }
 
     private static bool IsValid(LaneCell cell) =>
-        (cell.Mask & ~KnownMask) == 0 && CountBits(cell.Mask) <= 2 && cell.Kind is >= 0 and <= MaxKind;
+        (cell.Mask & ~KnownMask) == 0 && CountBits(cell.Mask) <= 2 && cell.Kind is >= 0 and <= MaxKind &&
+        (cell.DimMask & ~cell.Mask) == 0;
 
     private static int CountBits(ushort mask)
     {

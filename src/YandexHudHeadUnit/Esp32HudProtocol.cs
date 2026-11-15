@@ -144,6 +144,13 @@ internal static class Esp32HudProtocol
             if (!rerouting && EncodeLanes(lanesV2) is { } lanes)
             {
                 AddGroup(groups, lanes.Group, lanes.Value);
+                // G17 rides with the main set only: it describes the cells of G12
+                // (protocol 5.17), so a G2 panel never carries it.
+                if (lanes.Group == Esp32HudProtocolConstants.GroupG12_LANES_V2 &&
+                    TryEncodeLanesEmphasis(lanesV2, out var emphasis))
+                {
+                    AddGroup(groups, Esp32HudProtocolConstants.GroupG17_LANES_EMPHASIS, emphasis);
+                }
             }
 
             // G15: the next intersection's lanes, always in the G12 layout (spec
@@ -221,6 +228,29 @@ internal static class Esp32HudProtocol
         return null;
     }
 
+    // G17 (spec 5.17): one dim_mask per G12 cell. A cell without a dimmed
+    // direction contributes 0, and a set where every cell is fully highlighted
+    // omits the group entirely, so a plain panel costs nothing.
+    private static bool TryEncodeLanesEmphasis(IReadOnlyList<LaneV2>? lanes, out byte[] value)
+    {
+        value = [];
+        if (lanes is null || lanes.Count is < 1 or > LaneGrammar.MaxLanes) return false;
+        bool any = false;
+        for (int i = 0; i < lanes.Count; i++)
+        {
+            LaneV2 lane = lanes[i];
+            if ((lane.DimMask & ~lane.Mask) != 0) return false;
+            if (lane.DimMask != 0) any = true;
+        }
+        if (!any) return false;
+        var bytes = new byte[1 + 2 * lanes.Count];
+        bytes[0] = (byte)lanes.Count;
+        for (int i = 0; i < lanes.Count; i++)
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(1 + 2 * i), lanes[i].DimMask);
+        value = bytes;
+        return true;
+    }
+
     private static bool TryEncodeSimpleLanes(IReadOnlyList<LaneV2> lanes, out byte[] value)
     {
         value = [];
@@ -257,6 +287,7 @@ internal static class Esp32HudProtocol
             if (left[i].Mask != right[i].Mask) return false;
             if (left[i].Kind != right[i].Kind) return false;
             if (left[i].Recommended != right[i].Recommended) return false;
+            if (left[i].DimMask != right[i].DimMask) return false;
         }
         return true;
     }

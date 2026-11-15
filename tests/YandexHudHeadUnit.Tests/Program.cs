@@ -275,7 +275,25 @@ var espEtaGroup = Group(espLanesNext, Esp32HudProtocolConstants.GroupG16_ETA_LOC
 Check(espEtaGroup is { Length: 2 } && BinaryPrimitives.ReadUInt16LittleEndian(espEtaGroup) == 545,
     "ESP32 G16: 09:05 is 545 minutes from local midnight");
 
-var espSameNext = Esp32HudProtocol.EncodeSnapshot(espLanesNextState, espTs, 115, espMainLanes,
+// ---- G17 lane emphasis (additive group 0x12) ----
+LaneCell[] espEmphasisLanes = [new(0x0021, 0, true, 0x0020), new(0x0001, 0, false)];
+var espEmphasis = Esp32HudProtocol.EncodeSnapshot(espLanesNextState, espTs, 115, espEmphasisLanes);
+var espEmphasisGroup = Group(espEmphasis, Esp32HudProtocolConstants.GroupG17_LANES_EMPHASIS);
+Check(espEmphasisGroup is { Length: 5 } && espEmphasisGroup[0] == 2 &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espEmphasisGroup.AsSpan(1)) == 0x0020 &&
+      BinaryPrimitives.ReadUInt16LittleEndian(espEmphasisGroup.AsSpan(3)) == 0x0000,
+    "ESP32 G17: dim masks follow the G12 cell order");
+
+var espPlainLanes = Esp32HudProtocol.EncodeSnapshot(espLanesNextState, espTs, 116, espMainLanes);
+Check(!HasGroup(espPlainLanes, Esp32HudProtocolConstants.GroupG17_LANES_EMPHASIS),
+    "ESP32 G17: a fully highlighted set omits the group");
+
+var espBadEmphasis = Esp32HudProtocol.EncodeSnapshot(espLanesNextState, espTs, 117,
+    [new LaneCell(0x0001, 0, true, 0x0040)]);
+Check(!HasGroup(espBadEmphasis, Esp32HudProtocolConstants.GroupG17_LANES_EMPHASIS),
+    "ESP32 G17: a dim direction outside the mask is never encoded");
+
+var espSameNext = Esp32HudProtocol.EncodeSnapshot(espLanesNextState, espTs, 118, espMainLanes,
     nextLanes: espMainLanes, etaMinutes: 545);
 Check(!HasGroup(espSameNext, Esp32HudProtocolConstants.GroupG15_LANES_NEXT),
     "ESP32 G15: a next set equal to the main set is not sent");
@@ -475,7 +493,7 @@ var naviModNextPayload = naviModUiPayload.Replace(
 var naviModNext = NaviModPayload.Parse(naviModNextPayload, naviModNow);
 Check(naviModNext is not null && naviModNext.NextManeuver == "Left" && naviModNext.NextManeuverDistanceMeters == 250,
     "NaviMod: next maneuver and its distance parsed");
-Check(naviModUi!.Lanes == "R+S!,L,S:bus", "NaviMod: drawable ids become a G12 lane row");
+Check(naviModUi!.Lanes == "R+S!~S,L,S:bus", "NaviMod: drawable ids become a G12 lane row");
 Check(naviModUi.Maneuver is null && naviModUi.SpeedLimitKph == 0,
     "NaviMod: balloon payload carries lanes only");
 NaviModState.Apply(naviModPayload, naviModNow);

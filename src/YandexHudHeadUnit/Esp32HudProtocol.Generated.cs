@@ -34,6 +34,7 @@ internal static class Esp32HudProtocolConstants
     public const byte GroupG14_NEXT_MANEUVER = 0x0F;
     public const byte GroupG15_LANES_NEXT = 0x10;
     public const byte GroupG16_ETA_LOCAL = 0x11;
+    public const byte GroupG17_LANES_EMPHASIS = 0x12;
 
     // mode
     public const byte MODE_IDLE = 0;

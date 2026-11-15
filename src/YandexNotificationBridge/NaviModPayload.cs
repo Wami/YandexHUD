@@ -258,8 +258,11 @@ internal static class NaviModPayload
             var cellTokens = new List<string>();
             if (primaryToken is not null)
             {
-                string cell = string.Join("+", new[] { primaryToken }.Concat(secondaryTokens)) + "!" + kindSuffix;
-                cellTokens.Add(cell);
+                // One cell: the highlighted direction first, then the alternatives
+                // of the same cell, then the "~" list that marks them dimmed.
+                string mask = string.Join("+", new[] { primaryToken }.Concat(secondaryTokens));
+                string dim = secondaryTokens.Count > 0 ? "~" + string.Join("+", secondaryTokens) : "";
+                cellTokens.Add(mask + "!" + dim + kindSuffix);
             }
             else if (secondaryTokens.Count > 0)
             {
