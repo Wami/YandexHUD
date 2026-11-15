@@ -228,6 +228,17 @@ internal static class NaviModPayload
         return value;
     }
 
+    // True when the cell really describes lanes: a grammar token, a drawable id
+    // ("context_lane_right90_large"), or a LaneDirection enum name.
+    private static bool IsLaneCell(string cell)
+    {
+        if (LaneMatcher.TryParseCell(cell, out _)) return true;
+        if (cell.Contains("lane", StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var part in cell.Split('|', StringSplitOptions.RemoveEmptyEntries))
+            if (MapDirection(part.TrimStart('!')) is not null) return true;
+        return false;
+    }
+
     // Mod lanes ("!RIGHT;LEFT|STRAIGHT;STRAIGHT", kind ids aligned by ';') ->
     // intermediate grammar ("R!,L+S,S") understood by LaneMatcher. A cell with
     // more than two directions is accepted by LaneMatcher and always goes out
@@ -238,6 +249,11 @@ internal static class NaviModPayload
         if (string.IsNullOrWhiteSpace(dirs) || dirs == "null" || dirs == "-") return null;
         var cells = dirs.Split(';', StringSplitOptions.RemoveEmptyEntries);
         if (cells.Length is < 1 or > LaneMatcher.MaxLanes) return null;
+        // A payload field that holds something else (the panel writes "1" into the
+        // same slot) is not a lane list: every real cell either names a drawable id,
+        // a LaneDirection enum, or already parses as the grammar.
+        if (!cells.Any(IsLaneCell))
+            return null;
         var kindParts = (kinds ?? "").Split(';');
         var cellsOut = new List<string>();
         for (int i = 0; i < cells.Length; i++)

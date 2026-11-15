@@ -469,6 +469,8 @@ Check(NaviModPayload.ParseSpeedLimit("60 км/ч") == 60 && NaviModPayload.Parse
     NaviModPayload.ParseSpeedLimit("") is null, "NaviMod: speed limit strings parse");
 Check(NaviModPayload.TranslateLanes(null, null) is null && NaviModPayload.TranslateLanes("null", null) is null,
     "NaviMod: absent lanes stay absent");
+Check(NaviModPayload.TranslateLanes("1", "") is null,
+    "NaviMod: a panel field that is not a lane list stays absent");
 Check(NaviModPayload.TranslateLanes("S;L+S!;R!", "") == "S,L+S!,R!",
     "NaviMod: a payload that already speaks the grammar is passed through");
 Check(NaviModPayload.TranslateLanes("STRAIGHT_AHEAD;UNKNOWN_DIRECTION;LEFT_SHIFT;RIGHT_FROM_LEFT", null) == "S,S,SHL,RFL",
