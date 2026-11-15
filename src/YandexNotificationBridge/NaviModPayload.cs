@@ -251,6 +251,16 @@ internal static class NaviModPayload
                 kindText = cellText[(colon + 1)..];
                 cellText = cellText[..colon];
             }
+            // The mod also publishes a payload whose lane field is already the
+            // intermediate grammar ("S", "L+S!", "R!"): a token that LaneMatcher
+            // understands is passed through instead of being read as a drawable id,
+            // otherwise "S" fell through to the type-only branch below.
+            if (LaneMatcher.TryParseCell(cellText, out _))
+            {
+                int passthroughKind = MapKind(kindText);
+                cellsOut.Add(cellText + (passthroughKind > 0 ? ":" + KindName(passthroughKind) : ""));
+                continue;
+            }
             var ids = cellText.Split('|', StringSplitOptions.RemoveEmptyEntries)
                 .Select(d => d.Trim()).Where(d => d.Length > 0).ToList();
             // One cell of the Navigator panel is one position on the road, even
