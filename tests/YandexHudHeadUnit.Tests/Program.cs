@@ -496,6 +496,21 @@ Check(naviModNext is not null && naviModNext.NextManeuver == "Left" && naviModNe
 Check(naviModUi!.Lanes == "R+S!~S,L,S:bus", "NaviMod: drawable ids become a G12 lane row");
 Check(naviModUi.Maneuver is null && naviModUi.SpeedLimitKph == 0,
     "NaviMod: balloon payload carries lanes only");
+// Roundabout: the exit number rides in field 4, the only field every other
+// maneuver leaves empty, and reaches the HUD as G11.
+var roundaboutPayload = "1\u0001ENTER_ROUNDABOUT\u0001300 м\u0001\u00012" +
+    "\u0001\u0001\u0001\u0001\u0001null\u0001null\u0001\u0001\u0001\u00011763111111111";
+var roundabout = NaviModPayload.Parse(roundaboutPayload, naviModNow);
+Check(roundabout is not null && roundabout.Maneuver == "Roundabout" && roundabout.RoundaboutExit == 2,
+    "NaviMod: a roundabout payload carries the exit number");
+var roundaboutMessage = Esp32HudProtocol.EncodeSnapshot(roundabout!, naviModNow, 118, null);
+var exitGroup = Group(roundaboutMessage, Esp32HudProtocolConstants.GroupG11_ROUNDABOUT_EXIT);
+Check(exitGroup is { Length: 1 } && exitGroup[0] == 2,
+    "ESP32 G11: the roundabout exit number is sent to the HUD");
+var plainRoundabout = NaviModPayload.Parse(
+    roundaboutPayload.Replace("\u00012\u0001", "\u0001\u0001"), naviModNow);
+Check(plainRoundabout is not null && plainRoundabout.RoundaboutExit == 0,
+    "NaviMod: an absent exit number stays zero");
 NaviModState.Apply(naviModPayload, naviModNow);
 Check(NaviModState.Fresh(naviModNow + 1000) is not null, "NaviMod: state is served while fresh");
 var naviModPanelOnly = "1\u0001LEFT\u000150 м\u0001\u0001\u0001\u0001130 м\u0001\u00015 км\u000112 мин\u0001\u0001null\u0001null\u0001\u00011763111111111";

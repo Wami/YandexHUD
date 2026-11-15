@@ -84,6 +84,18 @@ internal static class NaviModPayload
         // mod's explicit "no next lane set", an absent pair means an older build.
         string? nextLanes = v2 ? TranslateLanes(fields[fields.Length - 3], fields[fields.Length - 2]) : null;
 
+        // The roundabout exit number rides in field 4, which every other
+        // maneuver leaves empty; the panel payload is the only one that sets it,
+        // and only while a roundabout is the current maneuver.
+        int roundaboutExit = 0;
+        if (maneuver == "Roundabout" && fields.Length > 5 &&
+            int.TryParse(fields[4], System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out int exitNumber) &&
+            exitNumber is >= 1 and <= 99)
+        {
+            roundaboutExit = exitNumber;
+        }
+
         bool active = maneuver is not null || lanes is not null || nextLanes is not null ||
             camera is not null || etaDistance is not null || etaTime is not null;
         if (!active) return null;
@@ -102,7 +114,8 @@ internal static class NaviModPayload
             NextLanes: nextLanes,
             NextLanesObservedAtUnixMilliseconds: nextLanes is null ? 0 : receivedAtUnixMilliseconds,
             ModPayloadVersion: v2 ? 2 : 1,
-            NextManeuver: nextManeuver, NextManeuverDistanceMeters: nextDistance);
+            NextManeuver: nextManeuver, NextManeuverDistanceMeters: nextDistance,
+            RoundaboutExit: roundaboutExit);
     }
 
     // NaviKit Action enum -> internal maneuver label understood by
