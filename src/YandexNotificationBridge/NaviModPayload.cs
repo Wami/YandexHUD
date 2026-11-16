@@ -408,6 +408,9 @@ internal static class NaviModState
     private static long _lanesClearAt;
     private static int _speedKph;
     private static long _speedAt;
+    private static long _etaAt;
+    private static long _nextAt;
+    private static long _exitAt;
 
     internal static bool Apply(string data, long receivedAtUnixMilliseconds)
     {
@@ -439,7 +442,39 @@ internal static class NaviModState
                 _lanesClearAt = 0;
             }
         }
-        _panel = WithSpeedLimit(state with { Lanes = null }, receivedAtUnixMilliseconds);
+        var next = WithSpeedLimit(state with { Lanes = null }, receivedAtUnixMilliseconds);
+        // The mod reports the same guidance action twice a second in two shapes:
+        // the panel (road, destination ETA, camera, roundabout exit) and the
+        // maneuver (action and distance only). The two arrive alternately, so
+        // replacing the stored snapshot wholesale made the HUD alternate as
+        // well: the remaining distance/time, the next maneuver and the
+        // roundabout exit number blinked once a second. Each group keeps the last
+        // value it published until that value ages out.
+        long age = receivedAtUnixMilliseconds;
+        if (next.RemainingDistanceMeters > 0 || next.RemainingTimeSeconds > 0)
+            _etaAt = age;
+        else if (_panel.RemainingDistanceMeters > 0 && age - _etaAt <= NaviModPayload.SnapshotTtlMs)
+            next = next with
+            {
+                RemainingDistanceMeters = _panel.RemainingDistanceMeters,
+                RemainingTimeSeconds = _panel.RemainingTimeSeconds
+            };
+        if (next.NextManeuver is not null)
+            _nextAt = age;
+        else if (_panel.NextManeuver is not null && age - _nextAt <= NaviModPayload.SnapshotTtlMs)
+            next = next with
+            {
+                NextManeuver = _panel.NextManeuver,
+                NextManeuverDistanceMeters = _panel.NextManeuverDistanceMeters
+            };
+        if (next.RoundaboutExit > 0)
+            _exitAt = age;
+        // An exit number belongs to one roundabout: carrying it onto a different
+        // maneuver would print "exit 2" for a plain turn.
+        else if (next.Maneuver == "Roundabout" && _panel.Maneuver == "Roundabout" &&
+                 _panel.RoundaboutExit > 0 && age - _exitAt <= NaviModPayload.SnapshotTtlMs)
+            next = next with { RoundaboutExit = _panel.RoundaboutExit };
+        _panel = next;
         return true;
     }
 
