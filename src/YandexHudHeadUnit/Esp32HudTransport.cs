@@ -2,6 +2,7 @@ using Android.Bluetooth;
 using Android.Bluetooth.LE;
 using Android.Content;
 using Android.OS;
+using Android.Util;
 using WiiYiiHudNavigator.Common.Models;
 using SourceState = YandexNotificationBridge.BridgeState;
 
@@ -33,7 +34,20 @@ internal sealed class Esp32HudTransport : IHudTransport, IHudLocationTransport, 
     public async Task SendStateAsync(SourceState state, bool lanes, CancellationToken token)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        await _ble.SendAsync(_encoder.BuildState(state, lanes, now), token);
+        // A snapshot that arrives without the lane group makes the HUD clear the
+        // panel and draw it again on the next one, which reads as a flicker. The
+        // aggregate share cannot show that, so every send says whether it carried
+        // G12 and why it did not.
+        string why = state.Lanes is null ? "no-row" : lanes ? "" : "disabled";
+        byte[] frame = _encoder.BuildState(state, lanes, now);
+        // Only the loss of the lane group is worth a line: the HUD rebuilds its
+        // whole snapshot from every message, so one frame without it clears the
+        // panel until the next one arrives. Logging every frame would bury that.
+        if (why.Length != 0 || Esp32HudTransport.HasGroup(frame, 2, 12) is false)
+            Log.Info("YhudTx", "no lanes in frame: " + (why.Length == 0 ? "group missing" : why) +
+                " stamp=" + state.LanesObservedAtUnixMilliseconds + " now=" + now +
+                " groups=" + Esp32HudTransport.GroupList(frame));
+        await _ble.SendAsync(frame, token);
     }
 
     public async Task SendLocationAsync(HudLocation location, CancellationToken token) =>
@@ -43,6 +57,38 @@ internal sealed class Esp32HudTransport : IHudTransport, IHudLocationTransport, 
         await _ble.SendAsync(_encoder.BuildIdle(), token);
 
     public void Dispose() => _ble.Dispose();
+
+    // The group ids of an encoded snapshot, in wire order. A snapshot without
+    // G2/G12 makes the HUD clear the lane panel, so the list is what tells a
+    // missing lane group from a stale one.
+    private static string GroupList(byte[] message)
+    {
+        var ids = new List<string>(12);
+        int i = 8;
+        while (i + 2 <= message.Length - 2)
+        {
+            byte group = message[i];
+            byte length = message[i + 1];
+            if (i + 2 + length > message.Length - 2) return string.Join(",", ids) + ",bad";
+            ids.Add(group.ToString());
+            i += 2 + length;
+        }
+        return string.Join(",", ids);
+    }
+
+    private static bool HasGroup(byte[] message, byte first, byte second)
+    {
+        int i = 8;
+        while (i + 2 <= message.Length - 2)
+        {
+            byte group = message[i];
+            byte length = message[i + 1];
+            if (i + 2 + length > message.Length - 2) return false;
+            if (group == first || group == second) return true;
+            i += 2 + length;
+        }
+        return false;
+    }
 }
 
 // One instance per connection attempt: late callbacks cannot complete a new session.
