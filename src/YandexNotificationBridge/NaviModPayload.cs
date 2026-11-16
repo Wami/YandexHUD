@@ -19,6 +19,13 @@ internal static class NaviModPayload
     //    stay quiet for half a minute between two lane panels;
     //  - the speed limit changes once per road.
     internal const int SnapshotTtlMs = 3000;
+    // The exit number of a roundabout arrives on a single frame: the mod reads it
+    // from the maneuver view, which can live in a different Navigator process than
+    // the one that sends the one-hertz stream, so that process sees the number
+    // once and never again for this ring. While the roundabout maneuver stays on
+    // both sides the digit is still true, so it is held for as long as driving the
+    // ring can take, instead of the usual three seconds a snapshot lives.
+    internal const int RoundaboutExitHoldMs = 90000;
     internal const int LanesTtlMs = 120000;
     // Grace period for "no lanes" from a single view: the other lane views are
     // empty in the current guidance mode and would otherwise blank the row.
@@ -70,9 +77,20 @@ internal static class NaviModPayload
         // nextDistance, so the offsets are chosen by the payload length rather
         // than hardcoded: reading v1 with v2 offsets would take lanes for a
         // maneuver.
+        //
+        // The maneuver payload (17 fields) puts the next maneuver right before the
+        // trailing pair of empty slots and the timestamp, so both shapes keep the
+        // same distance from the end: nextAction, then nextDistance. Reading them
+        // by a fixed index instead lost the next maneuver on every lane packet,
+        // which is why G14 never arrived.
         bool v2 = fields.Length >= 18;
-        int iNextAction = v2 ? fields.Length - 5 : fields.Length - 3;
-        int iNextDistance = v2 ? fields.Length - 4 : fields.Length - 2;
+        // 17 and 18 field payloads end with ... nextAction, nextDistance, [nextLanes,
+        // nextKinds,] timestamp, so both keep the same distance from the end. Only
+        // the legacy 16-field panel stopped right after the timestamp offset, and
+        // reading the maneuver payload with its offsets lost the next maneuver on
+        // every frame — that is why G14 never arrived.
+        int iNextAction = fields.Length >= 17 ? fields.Length - 5 : fields.Length - 3;
+        int iNextDistance = fields.Length >= 17 ? fields.Length - 4 : fields.Length - 2;
         string? nextManeuver = fields.Length >= 3
             ? MapManeuver(fields[iNextAction]) ?? MapManeuverId(fields[iNextAction])
             : null;
@@ -160,7 +178,7 @@ internal static class NaviModPayload
         // HUD arrow; only entering/leaving the ring itself is drawn as a circle.
         "EXIT_LEFT" => "Left",
         "EXIT_RIGHT" => "Right",
-        "ENTER_ROUNDABOUT" or "LEAVE_ROUNDABOUT" => "Roundabout",
+        "ENTER_ROUNDABOUT" or "LEAVE_ROUNDABOUT" or "EXIT_ROUNDABOUT" => "Roundabout",
         "FORK_LEFT" => "LeftFork",
         "FORK_RIGHT" => "RightFork",
         _ => null
@@ -411,6 +429,7 @@ internal static class NaviModState
     private static long _etaAt;
     private static long _nextAt;
     private static long _exitAt;
+    private static int _exitNumber;
 
     internal static bool Apply(string data, long receivedAtUnixMilliseconds)
     {
@@ -468,12 +487,23 @@ internal static class NaviModState
                 NextManeuverDistanceMeters = _panel.NextManeuverDistanceMeters
             };
         if (next.RoundaboutExit > 0)
+        {
+            _exitNumber = next.RoundaboutExit;
             _exitAt = age;
+        }
         // An exit number belongs to one roundabout: carrying it onto a different
-        // maneuver would print "exit 2" for a plain turn.
-        else if (next.Maneuver == "Roundabout" && _panel.Maneuver == "Roundabout" &&
-                 _panel.RoundaboutExit > 0 && age - _exitAt <= NaviModPayload.SnapshotTtlMs)
-            next = next with { RoundaboutExit = _panel.RoundaboutExit };
+        // maneuver would print "exit 2" for a plain turn. The number is reported
+        // only while the Navigator is on the exit leg of the ring, and a lane-only
+        // broadcast (maneuver absent) lands in between, so the stored digit is held
+        // for as long as driving the ring can take and dropped by any other action.
+        else if (next.Maneuver is null && _exitNumber > 0 &&
+                 age - _exitAt <= NaviModPayload.RoundaboutExitHoldMs)
+            next = next with { RoundaboutExit = _exitNumber };
+        else if (next.Maneuver == "Roundabout" && _exitNumber > 0 &&
+                 age - _exitAt <= NaviModPayload.RoundaboutExitHoldMs)
+            next = next with { RoundaboutExit = _exitNumber };
+        else if (next.Maneuver is not null)
+            _exitNumber = 0;
         _panel = next;
         return true;
     }

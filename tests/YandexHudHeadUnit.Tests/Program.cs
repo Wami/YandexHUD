@@ -475,6 +475,33 @@ Check(panel!.CameraDistanceMeters == 350 && panel.RemainingDistanceMeters == 120
     "NaviMod: camera and eta come from the panel fields, not from the notification");
 Check(panel.NextManeuver == "Right" && panel.NextManeuverDistanceMeters == 800,
     "NaviMod: next maneuver is read right before the timestamp");
+// The maneuver payload the mod sends while the Navigator is on screen: 17 fields,
+// the exit number in field 4 and the next maneuver in 12/13. Fields 9/10 are the
+// literal "null" the mod uses for empty numbers, and 14/15 stay empty.
+var maneuverSentence = string.Join("\u0001", "1", "TURN_RIGHT", "2,4\u00A0км", "Вешняковская ул.",
+    "", "", "", "3,5\u00A0км", "8\u00A0мин", "null", "null", "", "STRAIGHT", "700\u00A0м", "", "",
+    "17631111111111");
+var maneuverPayload = NaviModPayload.Parse(maneuverSentence, naviModNow);
+Check(maneuverPayload is not null, "NaviMod: maneuver payload parses");
+Check(maneuverPayload!.RemainingDistanceMeters == 3500 && maneuverPayload.RemainingTimeSeconds == 480,
+    "NaviMod: eta comes from the maneuver payload slots");
+Check(maneuverPayload.NextManeuver == "Straight" && maneuverPayload.NextManeuverDistanceMeters == 700,
+    "NaviMod: next maneuver is read from the maneuver payload tail");
+var roundaboutSentence = string.Join("\u0001", "1", "ENTER_ROUNDABOUT", "2,4 км", "Вешняковская ул.",
+    "1", "", "", "3,5 км", "8 мин", "null", "null", "", "LEAVE_ROUNDABOUT", "", "", "",
+    "17631111111111");
+var roundaboutManeuver = NaviModPayload.Parse(roundaboutSentence, naviModNow);
+Check(roundaboutManeuver is not null && roundaboutManeuver.RoundaboutExit == 1,
+    "NaviMod: roundabout exit number comes from field 4");
+// The mod names the maneuver "EXIT_ROUNDABOUT" while the car is taking the exit,
+// which is exactly when the number is on screen; without this mapping the exit
+// number was parsed but the group was never sent.
+var exitRoundabout = NaviModPayload.Parse(
+    roundaboutSentence.Replace("ENTER_ROUNDABOUT", "EXIT_ROUNDABOUT"), naviModNow);
+Check(exitRoundabout is { Maneuver: "Roundabout", RoundaboutExit: 1 },
+    "NaviMod: EXIT_ROUNDABOUT still carries the exit number");
+Check(roundaboutManeuver!.NextManeuver is null,
+    "NaviMod: a next maneuver identical to the current one stays hidden");
 Check(NaviModPayload.Parse(string.Join("\u0001", "1", "LEFT", "300 м", "", "", "", "", "", "", "", "0.42", "6", "GREEN", "", "", "17631111111111"), naviModNow) is { NextManeuver: null },
     "NaviMod: empty next maneuver stays absent");
 // Payload v2: fields 16/17 carry the lane set of the next intersection.
@@ -627,6 +654,21 @@ Check(NaviModState.Fresh(rb + 1100)!.RoundaboutExit == 2,
 NaviModState.Apply(NvPanel(rb + 2000), rb + 2000);
 Check(NaviModState.Fresh(rb + 2100) is { RoundaboutExit: 0 },
     "NaviMod: the exit number does not follow onto a plain turn");
+// The mod reads the digit from the maneuver view, which can live in another
+// Navigator process than the one-hertz sender: the number then arrives on a
+// single frame, while the ring takes far longer than the snapshot lifetime.
+NaviModState.Apply(RbPanel(rb + 4000), rb + 4000);
+for (int i = 0; i < 40; i++)
+    NaviModState.Apply(RbManeuver(rb + 5000 + i * 1000), rb + 5000 + i * 1000);
+Check(NaviModState.Fresh(rb + 44000) is { RoundaboutExit: 2, Maneuver: "Roundabout" },
+    "NaviMod: the exit number survives a whole roundabout, not three seconds");
+// The lane-only balloon broadcast carries no maneuver at all and arrives between
+// the panel frames; it must not drop the digit either.
+NaviModState.Apply(RbPanel(rb + 50000), rb + 50000);
+NaviModState.Apply("d=1\u0001\u0001\u0001\u0001!context_lane_left180_large\u0001context_lane_left180_large;" +
+    "\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001\u0001" + (rb + 51000), rb + 51000);
+Check(NaviModState.Fresh(rb + 51500) is { RoundaboutExit: 2 },
+    "NaviMod: a lane-only frame keeps the exit number");
 var naviModEncoded = Esp32HudProtocol.EncodeState(naviMod!, true, naviModNow + 100, 200);
 var naviModG1 = Group(naviModEncoded, Esp32HudProtocolConstants.GroupG1_MANEUVER);
 Check(naviModG1 is { Length: 5 } && naviModG1[0] == Esp32HudProtocolConstants.MANEUVER_KIND_RIGHT &&
