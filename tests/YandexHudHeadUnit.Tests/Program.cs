@@ -344,6 +344,49 @@ Check(espUnknownG12 is { Length: 7 } && espUnknownG12[0] == 2 &&
     "ESP32 lanes: unknown sign is mask 0 in G12");
 Check(!HasGroup(espUnknownMessage, Esp32HudProtocolConstants.GroupG2_LANES), "ESP32 lanes: unknown sign excludes G2");
 
+// The lane row expires by its own stamp, not by the snapshot's: a row carried
+// into a newer snapshot keeps the stamp of the broadcast that produced it, so
+// the five-second window cannot be extended by repeating the snapshot.
+var espLaneStampOld = Esp32HudProtocol.EncodeState(
+    State(true, "Right", 300, observed: espTs, lanes: "R!,S,L") with
+    {
+        ObservedAtUnixMilliseconds = espTs,
+        LanesObservedAtUnixMilliseconds = espTs - Esp32HudProtocol.ManeuverFreshMs - 1000
+    },
+    true, espTs, 131);
+Check(!HasGroup(espLaneStampOld, Esp32HudProtocolConstants.GroupG2_LANES) &&
+      !HasGroup(espLaneStampOld, Esp32HudProtocolConstants.GroupG12_LANES_V2),
+    "ESP32 lanes: a carried row older than the freshness window is not sent");
+Check(HasGroup(espLaneStampOld, Esp32HudProtocolConstants.GroupG1_MANEUVER),
+    "ESP32 lanes: the rest of the snapshot survives a stale lane row");
+
+var espLaneStampEdgeInside = Esp32HudProtocol.EncodeState(
+    State(true, "Right", 300, observed: espTs, lanes: "S+R!,L") with
+    {
+        LanesObservedAtUnixMilliseconds = espTs - Esp32HudProtocol.ManeuverFreshMs + 1000
+    },
+    true, espTs, 132);
+Check(HasGroup(espLaneStampEdgeInside, Esp32HudProtocolConstants.GroupG12_LANES_V2),
+    "ESP32 lanes: a row inside the window is still sent");
+
+var espLaneStampEdgeOutside = Esp32HudProtocol.EncodeState(
+    State(true, "Right", 300, observed: espTs, lanes: "S+R!,L") with
+    {
+        LanesObservedAtUnixMilliseconds = espTs - Esp32HudProtocol.ManeuverFreshMs - 1000
+    },
+    true, espTs, 133);
+Check(!HasGroup(espLaneStampEdgeOutside, Esp32HudProtocolConstants.GroupG12_LANES_V2),
+    "ESP32 lanes: a row past the window is dropped on its own stamp");
+
+var espLaneFuture = Esp32HudProtocol.EncodeState(
+    State(true, "Right", 300, observed: espTs, lanes: "R!,S,L") with
+    {
+        LanesObservedAtUnixMilliseconds = espTs + 8000
+    },
+    true, espTs, 134);
+Check(!HasGroup(espLaneFuture, Esp32HudProtocolConstants.GroupG12_LANES_V2),
+    "ESP32 lanes: a stamp from the future is not trusted");
+
 var espBit12Message = Esp32HudProtocol.EncodeState(
     State(true, "Right", 300, observed: espTs, lanes: "RFL,S+SHL!"), true, espTs, 123);
 var espBit12G12 = Group(espBit12Message, Esp32HudProtocolConstants.GroupG12_LANES_V2);
@@ -542,6 +585,48 @@ Check(NaviModState.Fresh(naviModNow + 8000) is null or { Lanes: null },
 NaviModState.Apply(naviModUiPayload, naviModNow + 4900);
 Check(NaviModState.Fresh(naviModNow + 5000)!.Lanes is not null,
     "NaviMod: a lane row arriving inside the grace period cancels the hide");
+
+// The mod reports one guidance action in two shapes, alternating ~once a second:
+// the panel carries the destination ETA (and the roundabout exit), the maneuver
+// carries only the action and its distance. Replacing the stored snapshot
+// wholesale made the HUD alternate with them — the remaining distance/time and
+// the exit number blinked. Each value is now carried until it ages out.
+long nv = naviModNow + 200000;
+string NvPanel(long ts) => "d=0\u0001RIGHT\u000150 м\u0001Направо\u0001\u0001\u0001\u000121 км\u000139 мин\u000118:19\u00012.0E-5\u0001null\u0001\u0001\u0001\u0001\u0001\u0001" + ts;
+string NvManeuver(long ts) => "d=1\u0001TURN_RIGHT\u000150 м\u0001\u0001\u0001\u0001\u0001\u0001\u0001null\u0001null\u0001\u0001\u0001\u0001\u0001\u0001" + ts;
+Check(NaviModState.Apply(NvPanel(nv), nv), "NaviMod: the panel payload is accepted");
+var nvPanelOnly = NaviModState.Fresh(nv + 100)!;
+Check(nvPanelOnly.RemainingDistanceMeters == 21000 && nvPanelOnly.RemainingTimeSeconds == 2340,
+    "NaviMod: the panel payload carries the destination ETA");
+Check(NaviModState.Apply(NvManeuver(nv + 1000), nv + 1000), "NaviMod: the maneuver payload is accepted");
+var nvAfterManeuver = NaviModState.Fresh(nv + 1100)!;
+Check(nvAfterManeuver.RemainingDistanceMeters == 21000 && nvAfterManeuver.RemainingTimeSeconds == 2340,
+    "NaviMod: the maneuver payload does not wipe the destination ETA");
+Check(nvAfterManeuver.Maneuver == "Right" && nvAfterManeuver.NextTurnDistanceMeters == 50,
+    "NaviMod: the maneuver payload keeps the same action and distance");
+NaviModState.Apply(NvPanel(nv + 2000), nv + 2000);
+var nvSecondPanel = NaviModState.Fresh(nv + 2100)!;
+Check(nvSecondPanel.RemainingDistanceMeters == 21000,
+    "NaviMod: the next panel brings the ETA back without a gap");
+// An ETA that stops arriving must not be carried for ever.
+for (int i = 0; i < 4; i++)
+    NaviModState.Apply(NvManeuver(nv + 3000 + i * 1000), nv + 3000 + i * 1000);
+Check(NaviModState.Fresh(nv + 7000) is { RemainingDistanceMeters: 0 },
+    "NaviMod: a stale destination ETA is dropped after its TTL");
+
+// The roundabout exit rides in the panel only; a bare roundabout maneuver must
+// not clear it, and it must not follow the driver onto a different maneuver.
+long rb = nv + 300000;
+string RbPanel(long ts) => "d=0\u0001ENTER_ROUNDABOUT\u0001350 м\u0001\u00012\u0001\u0001\u0001\u0001\u0001null\u0001null\u0001\u0001\u0001\u0001\u0001\u0001" + ts;
+string RbManeuver(long ts) => "d=1\u0001ENTER_ROUNDABOUT\u0001350 м\u0001\u0001\u0001\u0001\u0001\u0001\u0001null\u0001null\u0001\u0001\u0001\u0001\u0001\u0001" + ts;
+NaviModState.Apply(RbPanel(rb), rb);
+Check(NaviModState.Fresh(rb + 100)!.RoundaboutExit == 2, "NaviMod: the panel sets the roundabout exit");
+NaviModState.Apply(RbManeuver(rb + 1000), rb + 1000);
+Check(NaviModState.Fresh(rb + 1100)!.RoundaboutExit == 2,
+    "NaviMod: a roundabout maneuver without the exit keeps the number");
+NaviModState.Apply(NvPanel(rb + 2000), rb + 2000);
+Check(NaviModState.Fresh(rb + 2100) is { RoundaboutExit: 0 },
+    "NaviMod: the exit number does not follow onto a plain turn");
 var naviModEncoded = Esp32HudProtocol.EncodeState(naviMod!, true, naviModNow + 100, 200);
 var naviModG1 = Group(naviModEncoded, Esp32HudProtocolConstants.GroupG1_MANEUVER);
 Check(naviModG1 is { Length: 5 } && naviModG1[0] == Esp32HudProtocolConstants.MANEUVER_KIND_RIGHT &&

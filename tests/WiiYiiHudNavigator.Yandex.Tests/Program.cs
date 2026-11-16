@@ -279,6 +279,24 @@ var laneSource = screen with { ObservedAtUnixMilliseconds = now, SourceTimestamp
 var laneNotice = laneSource with { Source = "notification", Lanes = "L!,S,R", LanesObservedAtUnixMilliseconds = now };
 var laneSelector = new YandexNotificationBridge.SourceSelector();
 Equal("L!,S,R", laneSelector.Select(laneSource, laneNotice, now).Lanes, "fresh identical maneuver can supply notification lanes");
+// The lane row keeps the stamp of the broadcast that carried it; a merge must
+// never restamp it with "now". Restamping is what turns a five-second freshness
+// window into an endless one: the HUD cuts lanes by this stamp, so a row that
+// keeps getting copied into newer snapshots with a bumped stamp never expires.
+Equal(now, laneSelector.Select(laneSource, laneNotice, now).LanesObservedAtUnixMilliseconds,
+    "merged lanes keep the stamp of their own broadcast");
+var laneStamp = now - 4000;
+Equal(laneStamp,
+    new YandexNotificationBridge.SourceSelector()
+        .Select(laneSource, laneNotice with { LanesObservedAtUnixMilliseconds = laneStamp }, now)
+        .LanesObservedAtUnixMilliseconds,
+    "carry-over does not extend the lane freshness window");
+Equal(0L,
+    new YandexNotificationBridge.SourceSelector()
+        .Select(laneSource with { Lanes = null, LanesObservedAtUnixMilliseconds = 0 },
+            laneNotice with { Lanes = null, LanesObservedAtUnixMilliseconds = 0 }, now)
+        .LanesObservedAtUnixMilliseconds,
+    "a snapshot without lanes carries no stamp at all");
 Equal<string?>(null, laneSelector.Select(laneSource, laneNotice with { NextTurnDistanceMeters = 900 }, now).Lanes, "different junction distance never supplies lanes");
 Equal<string?>(null, laneSelector.Select(laneSource, laneNotice with { Road = "Другая улица" }, now).Lanes, "different road never supplies lanes");
 Equal<string?>(null, laneSelector.Select(laneSource, laneNotice with { SourceTimestamp = now - 5000 }, now).Lanes, "old notification cannot supply foreground lanes");
