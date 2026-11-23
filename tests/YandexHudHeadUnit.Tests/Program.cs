@@ -398,11 +398,11 @@ Check(espBit12G12 is { Length: 7 } && espBit12G12[0] == 2 &&
 var espStaleLaneMessage = Esp32HudProtocol.EncodeState(
     State(true, "Right", 300, observed: espTs, lanes: "S+R") with
     {
-        LanesObservedAtUnixMilliseconds = espTs - 6000
+        LanesObservedAtUnixMilliseconds = espTs - 7000
     }, true, espTs, 124);
 Check(!HasGroup(espStaleLaneMessage, Esp32HudProtocolConstants.GroupG2_LANES) &&
       !HasGroup(espStaleLaneMessage, Esp32HudProtocolConstants.GroupG12_LANES_V2),
-    "ESP32 lanes: cells older than 5 s are not sent");
+    "ESP32 lanes: cells older than the 6 s freshness window are not sent");
 
 var espMaxState = State(true, "Roundabout", 250, "Проспект Шестидесятилетия Октября", 12500, 3690,
     "route", "Площадь Краснопресненская Застава", 60, camera: 1000, cameraAt: espTs,

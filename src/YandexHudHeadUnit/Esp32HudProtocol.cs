@@ -10,7 +10,10 @@ namespace YandexHudHeadUnit;
 // Android-free so the console test project can exercise it without a device.
 internal static class Esp32HudProtocol
 {
-    internal const int ManeuverFreshMs = 5000;
+    // The mod repeats the last lane row about every 5 s (measured 2026-11-23),
+    // so a snapshot is judged stale a little later than that: the window only
+    // has to outlive the repeat interval, not the whole guidance.
+    internal const int ManeuverFreshMs = 6000;
     internal const int CameraFreshMs = 10000;
     internal const int ManeuverHoldMs = 4000;
     internal const int MaxTextBytes = 64;
