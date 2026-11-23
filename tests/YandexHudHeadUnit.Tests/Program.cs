@@ -587,10 +587,10 @@ Check(plainRoundabout is not null && plainRoundabout.RoundaboutExit == 0,
     "NaviMod: an absent exit number stays zero");
 NaviModState.Apply(naviModPayload, naviModNow);
 Check(NaviModState.Fresh(naviModNow + 1000) is not null, "NaviMod: state is served while fresh");
-var naviModPanelOnly = "1\u0001LEFT\u000150 м\u0001\u0001\u0001\u0001130 м\u0001\u00015 км\u000112 мин\u0001\u0001null\u0001null\u0001\u00011763111111111";
+var naviModPanelOnly = "1\u0001RIGHT\u000150 м\u0001\u0001\u0001\u0001130 м\u0001\u00015 км\u000112 мин\u0001\u0001null\u0001null\u0001\u00011763111111111";
 NaviModState.Apply(naviModPanelOnly, naviModNow + 500);
 var merged = NaviModState.Fresh(naviModNow + 1000);
-Check(merged is not null && merged.Maneuver == "Left" && merged.Lanes == "R!,L+S,S:bus",
+Check(merged is not null && merged.Maneuver == "Right" && merged.Lanes == "R!,L+S,S:bus",
     "NaviMod: a panel update keeps fresh lanes from the balloon");
 Check(NaviModState.Fresh(naviModNow + 4000) is { Lanes: not null, Maneuver: null },
     "NaviMod: lanes outlive the panel (the Navigator is silent between two lane panels)");
@@ -598,7 +598,7 @@ Check(NaviModState.Fresh(naviModNow + 130000) is null,
     "NaviMod: lanes expire after their safety TTL");
 NaviModState.Apply(naviModPanelOnly, naviModNow + 4200);
 var panelOnly = NaviModState.Fresh(naviModNow + 4400);
-Check(panelOnly is not null && panelOnly.Maneuver == "Left", "NaviMod: a panel update keeps the maneuver");
+Check(panelOnly is not null && panelOnly.Maneuver == "Right", "NaviMod: a panel update keeps the maneuver");
 Check(NaviModState.Fresh(naviModNow + 130000) is null,
     "NaviMod: lanes expire only by the safety TTL (an explicit '-' clears them right away)");
 NaviModState.ApplySpeedLimit("60 км/ч", naviModNow + 4500);
@@ -612,6 +612,39 @@ Check(NaviModState.Fresh(naviModNow + 8000) is null or { Lanes: null },
 NaviModState.Apply(naviModUiPayload, naviModNow + 4900);
 Check(NaviModState.Fresh(naviModNow + 5000)!.Lanes is not null,
     "NaviMod: a lane row arriving inside the grace period cancels the hide");
+
+// A lane row belongs to one junction. Measured on a real run (2026-11-22): the
+// Navigator dropped the panel when the maneuver became "Finish" and the mod sent
+// no more rows, yet the app kept publishing the old set for 82 s — the HUD drew
+// lanes that were no longer on screen. The action changing is the signal.
+long jn = naviModNow + 300000;
+string JnRow(string action, long ts) =>
+    "1\u0001" + action + "\u0001500 м\u0001\u0001!RIGHT90;LEFT90|STRAIGHT_AHEAD\u0001\u0001\u0001300 м\u00015 км\u000112 мин\u0001\u0001null\u0001null\u0001\u0001" + ts;
+NaviModState.Apply(JnRow("LEFT", jn), jn);
+Check(NaviModState.Fresh(jn + 100)!.Lanes == "R!,L+S", "lanes: a row is adopted for the current maneuver");
+// On the road the row can arrive before the maneuver is known (lane-only
+// reports). The base must be adopted later, otherwise the row survives the
+// whole route: measured on 2026-11-23 the row stayed 60+ s while the distance
+// grew from 0 to 4000 m.
+NaviModState.Apply(JnRow("LEFT", jn + 150).Replace("500 м", "3000 м")
+    .Replace("!RIGHT90;LEFT90|STRAIGHT_AHEAD", ""), jn + 150);
+Check(NaviModState.Fresh(jn + 200)!.Lanes is null,
+    "lanes: the row is dropped when the junction recedes far behind");
+NaviModState.Apply(JnRow("LEFT", jn + 400), jn + 400);
+Check(NaviModState.Fresh(jn + 450)!.Lanes is not null, "lanes: a new row is adopted again");
+NaviModState.Apply(JnRow("LEFT", jn + 500), jn + 500);
+Check(NaviModState.Fresh(jn + 600)!.Lanes == "R!,L+S", "lanes: the same maneuver keeps the row");
+// Measured on the road: after the junction the mod keeps sending the maneuver
+// only (no row at all), so the check must not carry lanes in the new message.
+NaviModState.Apply(JnRow("FINISH", jn + 1000).Replace("!RIGHT90;LEFT90|STRAIGHT_AHEAD", ""), jn + 1000);
+Check(NaviModState.Fresh(jn + 1100)!.Lanes is null,
+    "lanes: a new maneuver drops the row of the junction behind us");
+NaviModState.Apply(JnRow("LEFT", jn + 2000), jn + 2000);
+NaviModState.Apply(JnRow("LEFT", jn + 2500)
+    .Replace("500 м", "900 м")
+    .Replace("!RIGHT90;LEFT90|STRAIGHT_AHEAD", ""), jn + 2500);
+Check(NaviModState.Fresh(jn + 2600)!.Lanes is null,
+    "lanes: a repeated action past the junction drops the row by distance");
 
 // The mod reports one guidance action in two shapes, alternating ~once a second:
 // the panel carries the destination ETA (and the roundabout exit), the maneuver

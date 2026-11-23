@@ -48,8 +48,11 @@ internal static class BridgeHub
             // The mod emits lanes only when the markup changes, while every other
             // field is refreshed continuously. Without this carry-over the next
             // snapshot (a metre closer to the turn) would drop the lane row.
+            // The mod path does not need it: NaviModState keeps the row itself and
+            // clears it on purpose when the junction is behind, so carrying the
+            // previous row there only delayed the clear by the hold window.
             var previousState = _current;
-            if (selected.Lanes is null && previousState.Lanes is not null &&
+            if (mod is null && selected.Lanes is null && previousState.Lanes is not null &&
                 previousState.LanesObservedAtUnixMilliseconds >= now - BridgeState.LaneHoldMilliseconds &&
                 previousState.LanesObservedAtUnixMilliseconds <= now + 1000)
             {

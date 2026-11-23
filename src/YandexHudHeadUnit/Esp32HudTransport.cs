@@ -43,7 +43,8 @@ internal sealed class Esp32HudTransport : IHudTransport, IHudLocationTransport, 
         // Only the loss of the lane group is worth a line: the HUD rebuilds its
         // whole snapshot from every message, so one frame without it clears the
         // panel until the next one arrives. Logging every frame would bury that.
-        if (why.Length != 0 || Esp32HudTransport.HasGroup(frame, 2, 12) is false)
+        if (why.Length != 0 || Esp32HudTransport.HasGroup(frame,
+                Esp32HudProtocolConstants.GroupG2_LANES, Esp32HudProtocolConstants.GroupG12_LANES_V2) is false)
             Log.Info("YhudTx", "no lanes in frame: " + (why.Length == 0 ? "group missing" : why) +
                 " stamp=" + state.LanesObservedAtUnixMilliseconds + " now=" + now +
                 " groups=" + Esp32HudTransport.GroupList(frame));

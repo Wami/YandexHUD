@@ -60,12 +60,20 @@ public sealed class MainActivity : Activity
             int seconds = Intent.GetIntExtra("probe_seconds", 15);
             _ = LocationProbe.RunAsync(this, seconds);
         }
+        if (Intent?.GetBooleanExtra("probe_lanes", false) == true)
+        {
+            int seconds = Intent.GetIntExtra("probe_seconds", 120);
+            int mtu = Intent.GetIntExtra("probe_mtu", 23);
+            string? directory = Intent.GetStringExtra("probe_dir");
+            _ = LaneRunProbe.RunAsync(this, seconds, mtu, directory);
+        }
         YandexScreenService.IgnoreDescriptionsForProbe = Intent?.GetBooleanExtra("probe_image_only", false) == true;
 #endif
     }
 
     private bool IsTestLaunch() => Intent?.GetBooleanExtra("probe_navigation", false) == true ||
         Intent?.GetBooleanExtra("probe_location", false) == true ||
+        Intent?.GetBooleanExtra("probe_lanes", false) == true ||
         Intent?.GetBooleanExtra("probe_image_only", false) == true ||
         Intent?.GetBooleanExtra("reader_self_test", false) == true;
 

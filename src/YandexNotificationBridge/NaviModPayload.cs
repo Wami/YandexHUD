@@ -33,6 +33,14 @@ internal static class NaviModPayload
     // How long a full lane row survives a one-cell fragment from another view.
     internal const int LanesFragmentGraceMs = 5000;
     internal const int SpeedLimitTtlMs = 300000;
+    // A lane row belongs to one junction. The Navigator drops the lane panel the
+    // moment the maneuver it referred to is behind, but the mod publishes a row
+    // only when a view reports one, so nothing announces the loss: the row stayed
+    // on the HUD for the rest of the run. Two cheap signals say the junction is
+    // gone without any new hook in the mod: the guidance action changed, or the
+    // distance to the maneuver grew past where the row was read (a repeated turn
+    // keeps the same action, but the driver has driven through it).
+    internal const double ManeuverAdvanceMeters = 120;
     // The mod is considered present while its broadcasts keep arriving; the
     // value is longer than the panel TTL because a paused guidance panel can be
     // silent for a while without the mod being gone.
@@ -424,15 +432,23 @@ internal static class NaviModState
     private static string? _lanes;
     private static long _lanesAt;
     private static long _lanesClearAt;
+    private static string? _lanesManeuver;
+    private static double _lanesDistance;
     private static int _speedKph;
     private static long _speedAt;
     private static long _etaAt;
     private static long _nextAt;
     private static long _exitAt;
     private static int _exitNumber;
+    private static string? _lastRawPayload;
+
+    // Last payload as the mod sent it, before any interpretation. Used by the
+    // lane run probe so a replay can show what the mod actually published.
+    internal static string? LastRawPayload => _lastRawPayload;
 
     internal static bool Apply(string data, long receivedAtUnixMilliseconds)
     {
+        _lastRawPayload = data;
         // Four different views can report lanes, and some of them are empty in
         // the current guidance mode. A single empty report must not wipe a row
         // that another view is drawing, so "-" only schedules a hide; a real row
@@ -442,6 +458,33 @@ internal static class NaviModState
             _lanesClearAt = receivedAtUnixMilliseconds + NaviModPayload.LanesClearDelayMs;
 
         if (NaviModPayload.Parse(data, receivedAtUnixMilliseconds) is not { } state) return false;
+
+        // Drop a row that belongs to a junction already behind us before a new
+        // row can be adopted below, so a stale set never outlives its maneuver.
+        if (_lanes is not null && state.Maneuver is not null)
+        {
+            // The row can be published while the maneuver is still unknown (a
+            // lane-only report). Adopt the first maneuver we see as the base,
+            // otherwise both checks below stay disabled for the whole row.
+            if (_lanesManeuver is null)
+            {
+                _lanesManeuver = state.Maneuver;
+                _lanesDistance = state.NextTurnDistanceMeters;
+            }
+
+            bool actionChanged = state.Maneuver != _lanesManeuver;
+            bool junctionPassed = state.Maneuver == _lanesManeuver &&
+                state.NextTurnDistanceMeters > _lanesDistance + NaviModPayload.ManeuverAdvanceMeters;
+            if (actionChanged || junctionPassed)
+            {
+                _lanes = null;
+                _lanesAt = 0;
+                _lanesClearAt = 0;
+                _lanesManeuver = null;
+                _lanesDistance = 0;
+            }
+        }
+
         if (state.Lanes is not null)
         {
             // A view can report a partial set while the panel is being rebuilt:
@@ -459,6 +502,12 @@ internal static class NaviModState
                 _lanes = state.Lanes;
                 _lanesAt = receivedAtUnixMilliseconds;
                 _lanesClearAt = 0;
+                // Remember which junction this row describes: the row is only
+                // valid while that maneuver is still ahead (see Fresh).
+                _lanesManeuver = state.Maneuver ?? _panel.Maneuver;
+                _lanesDistance = state.Maneuver is not null
+                    ? state.NextTurnDistanceMeters
+                    : _panel.NextTurnDistanceMeters;
             }
         }
         var next = WithSpeedLimit(state with { Lanes = null }, receivedAtUnixMilliseconds);
